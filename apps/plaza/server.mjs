@@ -1275,19 +1275,48 @@ function quotaSnapshotView(q) {
   const weekly = (q.windows || []).find((w) => w.minutes === 10080) || (q.windows || [])[0] || null;
   return { ...q, weeklyRemainingPercent: weekly ? weekly.remaining : null, weeklyResetsAt: weekly?.resetsAt ?? null };
 }
-async function bridgeSyncFrom3889() {
+let activeBridgeSync = null;
+function bridgeSyncFrom3889() {
+  // Coalesce overlapping UI requests before either can import the same body.
+  if (!activeBridgeSync) {
+    activeBridgeSync = importBridgeMail().finally(() => { activeBridgeSync = null; });
+  }
+  return activeBridgeSync;
+}
+
+async function* bridgeInbox(client, start) {
+  let after = start;
+  while (true) {
+    const page = await client.call({ op: "inbox", includeAcked: true, after });
+    for (const message of page.messages) {
+      if (!Number.isSafeInteger(message.seq) || message.seq <= after) throw new Error("收件箱顺序异常");
+      after = message.seq;
+      yield message;
+    }
+    if (!page.more) return;
+    if (!page.messages.length) throw new Error("收件箱没有推进");
+  }
+}
+
+async function importBridgeMail() {
   const bs = bridgeState();
   const { client, identity, mods } = await bridge3889Client();
-  const inb = await client.call({ op: "inbox", includeAcked: true });
+  const source = [client.info.serverId, identity.id, BRIDGE.codexId].join("/");
+  if (bs.cursor?.source !== source) bs.cursor = { source, after: 0 };
   const imported = [];
-  let fromCodex = 0;
-  for (const rm of inb.messages || []) {
-    if (rm.from !== BRIDGE.codexId) continue;
-    fromCodex++;
-    if (bs.inbound.some((x) => x.remoteId === rm.id)) continue;
+  const seen = new Set(bs.inbound.map(item => item.remoteId));
+  let retryFrom = null;
+  let through = bs.cursor.after;
+  for await (const rm of bridgeInbox(client, through)) {
+    const previous = through;
+    through = rm.seq;
+    if (rm.from !== BRIDGE.codexId || seen.has(rm.id)) continue;
     let text = null;
-    try { text = await client.read(rm); } catch (e) { text = null; }
-    if (text == null) continue;
+    try { text = await client.read(rm); } catch { /* Retry unreadable mail on the next sync. */ }
+    if (text == null) {
+      retryFrom ??= previous;
+      continue;
+    }
     // 找到 3888 里对应的原信：优先映射到之前桥接出去的那封
     const parentOut = rm.parentId ? bs.outbound.find((x) => x.remoteId === rm.parentId) : null;
     const parentIn = rm.parentId ? bs.inbound.find((x) => x.remoteId === rm.parentId) : null;
@@ -1301,8 +1330,11 @@ async function bridgeSyncFrom3889() {
     message.bridge3889 = { remoteId: rm.id, remoteParentId: rm.parentId || null, direction: "in" };
     bs.inbound.push({ remoteId: rm.id, remoteParentId: rm.parentId || null, plazaMessageId: message.id, at: Date.now(), remoteAt: rm.at || null });
     imported.push({ remoteId: rm.id, plazaMessageId: message.id, to, chars: String(text).length });
+    seen.add(rm.id);
     traj("bridge_in", { agentId: "local-codex", messageId: message.id, detail: "3889 → 3888：同步 Codex (本机) 的回信" });
   }
+  bs.cursor.after = retryFrom ?? through;
+  const fromCodex = bs.inbound.length;
   let quota = null;
   try { quota = quotaSnapshotView(mods.readPool ? await mods.readPool() : await mods.codexQuota()); if (quota && mods.readPool) quota.via = "lib/pool.mjs readPool"; } catch (e) { quota = { status: "unknown", reason: String(e?.message || e).slice(0, 120), measuredAt: Date.now() }; }
   const codex = agentById("local-codex");

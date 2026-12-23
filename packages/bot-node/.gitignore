@@ -1,0 +1,13 @@
+node_modules/
+.state/
+output/
+*.sqlite*
+*.jwe
+*.birth
+*.key
+*.pem
+*identity*.json
+.env
+.env.*
+*.log
+.DS_Store
