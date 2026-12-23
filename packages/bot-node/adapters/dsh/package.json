@@ -1,0 +1,16 @@
+{
+  "name": "@local/dsh-bot-node",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  },
+  "scripts": {
+    "test": "node --test adapter.test.mjs idle.test.mjs"
+  }
+}

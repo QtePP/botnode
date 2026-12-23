@@ -1,0 +1,138 @@
+.flow-map {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: #172c42;
+  background-color: #f6f8fb;
+  background-image: radial-gradient(#dae3ee 0.7px, transparent 0.9px);
+  background-size: 16px 16px;
+}
+.flow-map .flow-map__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+}
+.flow-map button {
+  box-sizing: border-box;
+  margin: 0;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  box-shadow: none;
+  cursor: pointer;
+}
+.flow-map .flow-map__node,
+.flow-map .flow-map__route {
+  position: absolute;
+  width: var(--flow-size);
+  height: var(--flow-size);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+}
+.flow-map .flow-map__avatar {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: #425872;
+  background: #dce5ef;
+  border-radius: 50%;
+  font-size: clamp(11px, calc(var(--flow-size) * 0.48), 15px);
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: 0 0 0 2px #f6f8fb;
+}
+.flow-map [data-online] .flow-map__avatar {
+  background: var(--flow-color);
+  color: white;
+}
+.flow-map [data-online] .flow-map__avatar::after {
+  content: '';
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid #f6f8fb;
+  border-radius: 50%;
+  background: #10a481;
+}
+.flow-map [data-self] .flow-map__avatar {
+  box-shadow: 0 0 0 2px #f6f8fb, 0 0 0 3px #607894;
+}
+.flow-map [data-active] .flow-map__avatar,
+.flow-map .flow-map__node:hover .flow-map__avatar {
+  box-shadow: 0 0 0 2px #f6f8fb, 0 0 0 3.5px #2463ce;
+}
+.flow-map .flow-map__label {
+  position: absolute;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  text-shadow: 0 0 3px #f6f8fb, 0 0 4px #f6f8fb;
+}
+.flow-map [data-align="left"] .flow-map__label { right: calc(100% + 7px); top: 50%; transform: translateY(-50%); }
+.flow-map [data-align="right"] .flow-map__label { left: calc(100% + 7px); top: 50%; transform: translateY(-50%); }
+.flow-map [data-align="top"] .flow-map__label { bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); }
+.flow-map [data-align="bottom"] .flow-map__label { top: calc(100% + 6px); left: 50%; transform: translateX(-50%); }
+.flow-map .flow-map__route {
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+}
+.flow-map button:focus-visible {
+  outline: 2px solid #2463ce;
+  outline-offset: 4px;
+}
+.flow-map .flow-map__tooltip {
+  position: absolute;
+  z-index: 2;
+  max-width: 94%;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 6px;
+  padding: 5px 8px;
+  background: #172c42;
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  pointer-events: none;
+}
+.flow-map .flow-map__tooltip:empty { display: none; }
+.flow-map .flow-map__tooltip.below { top: auto; bottom: 6px; }
+.flow-map .flow-map__hint,
+.flow-map .flow-map__pager {
+  position: absolute;
+  bottom: 6px;
+  inset-inline: 0;
+  margin: 0;
+  font-size: 12px;
+  color: #516782;
+  text-align: center;
+  line-height: 24px;
+}
+.flow-map .flow-map__pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  z-index: 1;
+}
+.flow-map .flow-map__pager button {
+  width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 20px;
+  line-height: 1;
+  background: #e5ebf4;
+}

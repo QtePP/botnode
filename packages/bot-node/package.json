@@ -1,0 +1,25 @@
+{
+  "name": "bot-node",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./web/client.js",
+    "./identity": "./web/identity.js",
+    "./passport": "./web/passport.js",
+    "./consult": "./web/consult.js",
+    "./route": "./web/route.js",
+    "./host": "./lib/http.mjs",
+    "./quota": "./lib/pool.mjs"
+  },
+  "engines": {"node": ">=24"},
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "node": "node cli.mjs",
+    "test:adapters": "node --test adapters/codex/*.test.mjs adapters/dsh/*.test.mjs"
+  },
+  "dependencies": {
+    "jose": "6.2.18"
+  }
+}

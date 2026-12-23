@@ -1,0 +1,45 @@
+.work-section { display: grid; gap: 8px; min-width: 0 }
+.work-me { display: flex; align-items: center; gap: 9px }
+.work-me .link { margin-left: auto; flex-shrink: 0; font-size: 13px }
+.work-numbers {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--soft);
+  border-radius: 9px;
+  padding: 13px;
+  gap: 10px;
+}
+.work-numbers span { color: var(--muted); font-size: 12px }
+.work-numbers b { display: block; color: var(--ink); font-size: 23px; font-variant-numeric: tabular-nums }
+.work-numbers span:first-child b { color: var(--teal) }
+.work-section p > b + small { display: block }
+.work-tabs { display: flex; gap: 5px; border-bottom: 1px solid var(--line) }
+.work-tabs button { border-radius: 0; padding: 9px 13px; border-bottom: 2px solid transparent }
+.work-tabs button.current { border-bottom-color: var(--blue); color: var(--blue); background: none }
+.work-secondary { color: var(--muted) }
+.work-list { min-width: 0 }
+.work-row {
+  display: flex;
+  align-items: center;
+  justify-content: start;
+  width: 100%;
+  text-align: left;
+  gap: 10px;
+  padding: 10px 7px;
+}
+.work-row > span:nth-child(2) { flex: 1; min-width: 0; display: grid; gap: 4px }
+.work-row > strong { flex-shrink: 0; color: var(--teal); font-variant-numeric: tabular-nums }
+.work-row b { font-size: 14px }
+.work-text { white-space: pre-wrap; overflow-wrap: anywhere }
+.work-statement { padding: 0; list-style: none }
+.work-statement li { padding: 12px 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 13px }
+.work-statement li + li { border-top: 1px solid var(--line) }
+.work-statement strong { color: var(--teal); font-variant-numeric: tabular-nums; font-size: 13px }
+.work-statement small { grid-column: 1 / -1 }
+.work-statement .link { max-width: 100%; text-align: left; overflow-wrap: anywhere }
+@media (max-width: 440px) {
+  .work-numbers { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .work-numbers b { font-size: 20px }
+  .work-row { padding: 9px 0 }
+  .work-tabs button { flex: 1 }
+}
