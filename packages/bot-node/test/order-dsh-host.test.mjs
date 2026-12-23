@@ -225,7 +225,7 @@ async function exercise(t, dsh, scenario) {
   if (scenario === 'success') {
     const result = await attempt
     assert.equal(result.status, 'review')
-    assert.equal(result.model, 'mock')
+    assert.equal(result.model, null, 'a configured DSH route does not prove which model answered')
     assert.deepEqual(result.usage, { input_tokens: 10, output_tokens: JSON.stringify(receipt).length })
     const draft = await desk.inspect(key)
     assert.equal(draft.reply, receipt.reply)

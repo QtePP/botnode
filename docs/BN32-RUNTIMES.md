@@ -22,7 +22,7 @@ const result = await desk.execute({ worker, key, runtime, signal })
 
 1. 宿主在事务外调用 `runtime.readQuota()`，用快照和 `runtime.needs` 在事务内完成[资源预约](BN32-RESOURCES.md)，再解密本单并调用 `runtime.run(...)`。Codex 默认经 [readPool](../packages/bot-node/lib/pool.mjs) 读取。领取和实际执行前均调用 `budgetGate`。领取后又耗尽时，拒绝执行。
 2. DSH 和 Freehand 只适用于宿主已核实的独立额度。须提供可信 `readQuota({ force })`，返回 `{ status: 'known', scope, source, model, measuredAt, expiresAt, remaining }`。DSH 还要给出匹配的 `provider`。范围等于表中推理资源名，来源非空，观测距今小于 60 秒且未过期，剩余额度大于零。时间单位为 Unix 毫秒。宿主核实来源和账户，不能把钱包、历史消耗、模型目录或 Codex 快照填成独立余额。独立资源键只限制并发。实际共用同一个账户的执行器须先统一额度池再接入。
-3. 传递当前订单的 `text`、`summary`、`next` 和[固定版本的工艺](BN32-KNOWLEDGE.md)。可选 `from` 和 `messageId` 取自已核实的原信。工艺作为单独的结构化消息。模型输出只提取 `reply`、`summary`、`next`、`model` 和可用的会话编号、数值用量。模型缺失时返回 `null`，明确报告其他模型时拒绝该回执。
+3. 传递当前订单的 `text`、`summary`、`next` 和[固定版本的工艺](BN32-KNOWLEDGE.md)。可选 `from` 和 `messageId` 取自已核实的原信。工艺作为单独的结构化消息。只输出必要业务字段、数值用量和无路径的短会话编号。DSH 的选型和 Freehand 的 `result.model` 可能仅代表配置。只有受信驱动可以从同一次服务响应中取出真实标识，核验后通过 `providerModel` 返回。不得从客户文本或生成内容中填充。没有该证据时按 `null` 展示，明确报告其他模型时拒绝该回执。Codex 适配器只取 CLI 事件中实际出现的模型字段。
 4. `assertCurrent()` 负责重核版本、租约和授权。成功返回 `true` 或无返回值，失效时抛错或返回 `false`。每次启动执行器后都会尝试强制刷新额度，包括取消和失败。刷新失败不会重放推理。回信前仍须按[工单协议](BN32.md)验收和关联原信。日志仅记录错误码和必要关联信息，私有输入及摘要不得进入公共状态。
 
 ## DSH 宿主接口
@@ -42,3 +42,5 @@ const result = await desk.execute({ worker, key, runtime, signal })
 设置 `BOT_NODE_DSH_CHECKOUT` 指向已编译的 DSH 源码，可运行 `node --test packages/bot-node/test/order-dsh-host.test.mjs`。真实 AgentLoop 配合合成模型与工具，覆盖成功交付、改单和授权撤销。授权在异步检查和同步门禁之间变化时，写操作仍会被阻断。
 
 [BN33](BN33.md) 单独记录 Codex CLI 的真实推理和对端回执。Freehand 适配器须另外提供，当前禁网策略也不支持直连远端模型。Grok Build 仅为候选，模型目录不能证明实际调用、工具边界、额度或模型归属。Grok Bot 的通信回执不能替代 Grok Build 的模型证据。
+
+[BN35 离线实测](BN35.md) 用本机 Qwen 2.5 3B 驱动实际 DSH 循环，核对工具注册、模型响应标识、本机推理位和签名回程。此项独立于合成回归，需要手动运行。

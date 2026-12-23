@@ -46,10 +46,17 @@ function receipt(answer, name, model) {
   requireValue(textField(answer?.reply, 1600) && textField(answer.summary, 1200) &&
     textField(answer.next, 400, true), 'invalid_receipt')
   if (name === 'freehand') requireValue(answer.sandbox === 'docker', 'sandbox_mismatch')
-  // Never promote a requested model or a DSH selection into an observed model.
+  // Codex's adapter sets model only from a CLI event. DSH selections and
+  // Freehand's result.model can be the local configuration. Only the trusted
+  // driver can supply providerModel from the response to this very call.
   requireValue(answer.model == null || answer.model === model, 'model_mismatch')
-  const result = { reply: answer.reply, summary: answer.summary, next: answer.next, model: answer.model ?? null }
-  if (textField(answer.sessionId, 128) && identifier.test(answer.sessionId)) result.sessionId = answer.sessionId
+  const observed = name === 'codex' ? answer.model : answer.providerModel
+  requireValue(observed == null || observed === model, 'model_mismatch')
+  const result = { reply: answer.reply, summary: answer.summary, next: answer.next, model: observed ?? null }
+  // Some drivers use session for a local directory. Never export that path.
+  if (textField(answer.sessionId, 128) && /^[\p{L}\p{N}][\p{L}\p{N}_.-]*$/u.test(answer.sessionId)) {
+    result.sessionId = answer.sessionId
+  }
   const usage = {}
   for (const key of usageNames) {
     const count = answer.usage?.[key]

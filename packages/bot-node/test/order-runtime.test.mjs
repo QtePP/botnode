@@ -266,7 +266,7 @@ test('DSH checks tool availability, order freshness and revocation during a desk
   }))
   tools.push('shell')
   assert.deepEqual(runtime.needs, ['inference:dsh', 'screen:main'])
-  assert.deepEqual(await runtime.run({ ...order, assertCurrent: () => active }), answer)
+  assert.deepEqual(await runtime.run({ ...order, assertCurrent: () => active }), { ...answer, model: null })
   assert.equal(checks, 7)
   await assert.rejects(guard('inspect'), { code: 'stale_order' })
   assert.equal(checks, 7)
@@ -309,7 +309,7 @@ test('Freehand gets one empty Docker workspace per invocation, never credentials
   const results = await Promise.all(['desk-A', 'desk-B'].map(orderId => runtime.run({
     ...order, orderId, workspaceDir: '/', sandbox: 'directory', network: 'bridge', passEnv: ['TOKEN'],
   })))
-  assert.deepEqual(results, [answer, answer])
+  assert.deepEqual(results, [{ ...answer, model: null }, { ...answer, model: null }])
   assert.equal(dirs.size, 2)
   for (const dir of dirs) assert.equal(existsSync(dir), false)
 })
@@ -377,10 +377,27 @@ test('desk.execute reserves the selected resources, then releases them on refusa
     permitted = true
     const result = await desk.execute({ worker, key, runtime })
     assert.equal(result.status, 'review')
-    assert.equal(result.model, model)
+    assert.equal(result.model, name === 'codex' ? model : null)
     assert.equal((await desk.inspect(key)).reply, answer.reply)
     assert.equal(calls, 1)
     assert.deepEqual(held(), [])
   }
   assert.ok(!JSON.stringify(desk.snapshot()).includes(order.text))
+})
+
+test('configured DSH and Freehand models cannot stand in for a provider receipt', async () => {
+  for (const name of ['dsh', 'freehand']) {
+    const run = extra => createOrderRuntime(policy(name, {
+      runTurn: async () => ({ ...answer, sandbox:'docker', ...extra }),
+    })).run(order)
+    for (const sessionId of ['/work/state/abc', 'C:\\private\\session', '../private', 'file:///test']) {
+      const result = await run({sessionId})
+      assert.equal(result.model, null)
+      assert.ok(!Object.hasOwn(result, 'sessionId'))
+    }
+    const reported = await run({providerModel:model, sessionId:'short-42'})
+    assert.equal(reported.model, model)
+    assert.equal(reported.sessionId, 'short-42')
+    await assert.rejects(run({providerModel:'other'}), {code:'model_mismatch'})
+  }
 })
