@@ -165,7 +165,17 @@ function dispatch(db, id, body, at, invite) {
       meet(db, id, body, at, message)
       return { node: knownPeers(db, id, directory(db, at)).find(node => node.id === body.target) }
     }
-    case 'send': return send(db, id, body, at)
+    case 'orderMail': {
+      check(body.mode === 'private' && Array.isArray(body.to) && body.to.length === 1 &&
+        typeof body.requestId === 'string' && /^bn32-(order|result)-[A-Za-z0-9_-]{1,80}$/.test(body.requestId),
+        '工单只支持具有专用编号的一对一私信')
+      return send(db, id, body, at)
+    }
+    case 'send': {
+      check(typeof body.requestId !== 'string' || !/^bn32-(order|result)-/.test(body.requestId.trim()),
+        '请使用工单专用投递')
+      return send(db, id, body, at)
+    }
     case 'message': return { message: messageById(db, id, body.id) }
     case 'thread': return thread(db, id, body.id)
     case 'ack': return acknowledge(db, id, body.id, at)
@@ -184,7 +194,7 @@ export function openRelay({ directory, invite = '', clock = Date.now }) {
   installIdle(db)
   installSessions(db)
   const serverId = db.prepare("SELECT value FROM settings WHERE key='id'").get().value
-  const info = { protocol: 'bot-node/1', serverId, leaseMs, inviteRequired: Boolean(invite) }
+  const info = { protocol: 'bot-node/1', orderProtocol: 1, serverId, leaseMs, inviteRequired: Boolean(invite) }
   function lookup(id) {
     const row = db.prepare('SELECT identity FROM nodes WHERE id=?').get(id)
     return row && JSON.parse(row.identity)
@@ -241,6 +251,7 @@ export function openRelay({ directory, invite = '', clock = Date.now }) {
       }
     }
     if (request.body.op === 'send' && !result.duplicate && result.message.mode === 'private'
+        && !result.message.orderResponse && !result.message.orderRequest
         && result.message.to.length === 1) {
       for (const finish of listeners.get(result.message.to[0]) || []) finish(request.from)
     }

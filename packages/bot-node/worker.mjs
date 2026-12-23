@@ -47,6 +47,17 @@ async function runOne(client, {
       await client.defer(token, 'failed')
       return { status: 'blocked', handled: false, reason: 'unexpected_mail' }
     }
+    // A forwarding key represents the bridge, not the purported customer.
+    // Permit manual inspection through the mailbox but never infer on its text.
+    let orderPayload = false
+    try {
+      orderPayload = ['ORDER', 'ORDER_RESULT', 'ORDER_WAIT'].includes(JSON.parse(message.text)?.type)
+    } catch { /* Normal free-form messages are not control records. */ }
+    if (message.bridged || message.orderResponse || message.orderRequest || orderPayload ||
+        /^\[3888·/u.test(message.text)) {
+      await client.sleep({token,checkpoint:checkpoint || {summary:'已收取非推理信件。',next:''}})
+      return {status:'received',handled:true,reason:'transport_only',replied:false}
+    }
     signal?.throwIfAborted()
     const quota = await readQuota()
     if (!budgetGate(quota).allowed) {

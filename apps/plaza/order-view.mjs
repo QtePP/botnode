@@ -1,0 +1,123 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { open, readFile } from "node:fs/promises";
+import path from "node:path";
+
+const TTL = 5 * 60_000;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const STATES = new Set(["queued", "running", "waiting", "review", "ready", "sent", "cancelled", "blocked"]);
+const RESOURCE = /^(?:inference|(?:inference|screen|container):[\p{L}\p{N}][\p{L}\p{N}_.-]{0,31})$/u;
+const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
+const count = value => Number.isSafeInteger(value) && value >= 0;
+
+function requireValid(ok) {
+  if (!ok) throw new Error("invalid snapshot");
+}
+
+// Never forward a raw object from disk, even if the producer adds new fields.
+function project({ schema, generatedAt, expert, orders, resources }) {
+  requireValid(schema === "botnode.orders/1" && count(generatedAt) && generatedAt <= Date.now());
+  requireValid(matches(/^[\p{L}\p{N}][\p{L}\p{N} ._·-]{0,59}$/u, expert));
+  requireValid(resources && typeof resources === "object" && !Array.isArray(resources));
+  const pools = Object.create(null);
+  for (const [name, { capacity, used, available }] of Object.entries(resources)) {
+    requireValid(RESOURCE.test(name) && count(capacity) && count(used) && available === Math.max(0, capacity - used));
+    pools[name] = { capacity, used, available };
+  }
+  requireValid(Array.isArray(orders));
+  const keys = new Set();
+  const rows = orders.map(({ key, orderId, state, revision, updatedAt, resources: needs, waitId }) => {
+    requireValid(matches(UUID, key) && !keys.has(key.toLowerCase()));
+    keys.add(key.toLowerCase());
+    requireValid(matches(/^[a-z0-9][a-z0-9_-]{0,47}$/i, orderId) && STATES.has(state));
+    requireValid(count(revision) && revision > 0 && count(updatedAt) && updatedAt <= generatedAt);
+    requireValid(Array.isArray(needs) && needs.every(name => matches(RESOURCE, name)));
+    requireValid(state === "waiting" ? matches(UUID, waitId) : waitId === null);
+    return { key, orderId, state, revision, updatedAt, resources: needs, waitId };
+  });
+  return { schema, generatedAt, expert, orders: rows, resources: pools };
+}
+
+// Check the opened descriptor, not a pathname that can change between stat and read.
+async function readSnapshot(file) {
+  requireValid(path.isAbsolute(file) && file.endsWith(".json") && process.geteuid && constants.O_NOFOLLOW);
+  const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = await fd.stat();
+    requireValid(st.isFile() && st.nlink === 1 && st.uid === process.geteuid() &&
+      [0o400, 0o600].includes(st.mode & 0o7777) && st.size > 0 && st.size <= 1024 * 1024);
+    const buffer = Buffer.alloc(st.size + 1);
+    const { bytesRead } = await fd.read(buffer);
+    requireValid(bytesRead === st.size && (await fd.stat()).ctimeMs === st.ctimeMs);
+    return project(JSON.parse(buffer.toString("utf8", 0, bytesRead)));
+  } finally {
+    await fd.close();
+  }
+}
+
+// This validator only identifies the waiting round. It never authorizes an action.
+function tag(expert, row, issued) {
+  const digest = createHash("sha256").update(JSON.stringify([expert, row, issued])).digest("hex");
+  return '"' + issued + "." + digest + '"';
+}
+
+export function localOrderRequest(req) {
+  const { host, origin, referer, "sec-fetch-site": site } = req.headers;
+  const suffix = req.socket.localPort === 80 ? "" : ":" + req.socket.localPort;
+  if (!["127.0.0.1", "localhost", "[::1]"].some(name => host === name + suffix)) return false;
+  if (origin !== undefined && origin !== "http://" + host) return false;
+  if (referer !== undefined && !referer.startsWith("http://" + host + "/")) return false;
+  if (site !== undefined && site !== "same-origin" && site !== "none") return false;
+  return !Object.keys(req.headers).some(k => k === "forwarded" || k.startsWith("x-forwarded-") || k === "x-real-ip");
+}
+
+// Called before the general Plaza OPTIONS and JSON handlers, which allow cross-origin reads.
+export async function serveOrders(req, res, pathname, file, isLoopback, checkA2AAuth) {
+  const json = (status, data) => {
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(data));
+  };
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  try {
+    if (!isLoopback(req) || !localOrderRequest(req)) return json(403, { error: "local_only" });
+    if (!checkA2AAuth(req).ok) return json(401, { error: "unauthorized" });
+    if (req.method !== "GET") return json(405, { error: "read_only" });
+    if (req.url !== pathname) return json(400, { error: "invalid_request" });
+    if (pathname === "/orders") {
+      const html = await readFile(new URL("./orders.html", import.meta.url));
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      return res.end(html);
+    }
+    const guide = pathname.match(/^\/api\/orders\/([^/]+)\/confirmation$/);
+    if (pathname !== "/api/orders" && !matches(UUID, guide?.[1])) return json(404, { error: "not_found" });
+
+    const snapshot = await readSnapshot(file);
+    const expiresAt = snapshot.generatedAt + TTL;
+    const stale = Date.now() >= expiresAt;
+    if (guide) {
+      const validator = req.headers["if-match"];
+      const issued = Number(validator?.match(/^"(\d+)\.[a-f0-9]{64}"$/)?.[1]);
+      if (stale || Date.now() >= issued + TTL) return json(409, { error: "expired" });
+      const row = snapshot.orders.find(item => item.key === guide[1]);
+      if (row?.state !== "waiting" || !count(issued) || issued > snapshot.generatedAt ||
+          validator !== tag(snapshot.expert, row, issued)) {
+        return json(412, { error: "refresh_required" });
+      }
+      const { orderId, revision, waitId } = row;
+      // Intentionally incomplete. Only the original sender can supply "text" and sign a reply.
+      return json(200, { expiresAt: issued + TTL, fields: { type: "ORDER", action: "resume", orderId, revision, waitId } });
+    }
+    const orders = snapshot.orders.map(row => {
+      const { waitId, ...item } = row;
+      if (waitId && !stale) item.etag = tag(snapshot.expert, row, snapshot.generatedAt);
+      return item;
+    });
+    return json(200, { ...snapshot, orders, expiresAt, stale });
+  } catch {
+    return json(503, { error: "snapshot_unavailable" });
+  }
+}

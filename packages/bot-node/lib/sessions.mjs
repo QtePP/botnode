@@ -30,6 +30,8 @@ export function expireSessions(db, now) {
 // turn. The generated answer is a delivery, never a recursive wake event.
 const eligible = `FROM delivery d JOIN messages m ON m.id=d.message
   WHERE d.target=? AND d.ackedAt IS NULL AND m.mode='private'
+    AND m.requestId NOT GLOB 'bn32-result-*'
+    AND m.requestId NOT GLOB 'bn32-order-*'
     AND NOT EXISTS (SELECT 1 FROM delivery other WHERE other.message=m.id AND other.target<>d.target)
     AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.reply=m.id)`
 

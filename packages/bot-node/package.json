@@ -10,13 +10,16 @@
     "./consult": "./web/consult.js",
     "./route": "./web/route.js",
     "./host": "./lib/http.mjs",
-    "./quota": "./lib/pool.mjs"
+    "./quota": "./lib/pool.mjs",
+    "./orders": "./lib/order-desk.mjs",
+    "./order-runtime": "./lib/order-runtime.mjs"
   },
   "engines": {"node": ">=24"},
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs",
     "node": "node cli.mjs",
+    "orders": "node orders.mjs",
     "test:adapters": "node --test adapters/codex/*.test.mjs adapters/dsh/*.test.mjs"
   },
   "dependencies": {

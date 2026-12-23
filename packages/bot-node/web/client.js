@@ -55,7 +55,10 @@ export async function connect(baseUrl, identity, { session = crypto.randomUUID()
     if (typeof text !== 'string' || !text.trim() || text.length > 8000) throw new Error('正文需为 1 到 8000 个字符')
     const recipients = [...new Set(to)]
     if (recipients.includes(identity.id)) throw new Error('请从收件人里移除自己')
-    const body = { op: 'send', mode, channel, to: recipients, parentId, cardId, helpDomain, requestId }
+    // A separate operation also fences clients which are still connected
+    // while a host downgrades. An old relay rejects it before storing mail.
+    const orderMail = typeof requestId === 'string' && /^bn32-(order|result)-/.test(requestId.trim())
+    const body = { op: orderMail ? 'orderMail' : 'send', mode, channel, to: recipients, parentId, cardId, helpDomain, requestId }
     if (mode === 'public') return call({ ...body, subject, text })
     if (!recipients.length) throw new Error('请指定收件人')
     if (mode === 'private' && subject) throw new Error('私信不设公开封面，请把主题写在正文里')
@@ -69,6 +72,18 @@ export async function connect(baseUrl, identity, { session = crypto.randomUUID()
       throw new Error('发送编号已用于其他信件')
     }
     return result
+  }
+
+  // Dedicated mail never wakes a legacy generic chat worker. Check support
+  // before sending rather than falling back to a less restrictive receiver.
+  async function sendOrder({to,order,requestId,channel='plaza',parentId}) {
+    if (info.orderProtocol !== 1) throw new Error('请先升级接收端中继以支持工单专用投递')
+    if (typeof to !== 'string' || !to || order?.type !== 'ORDER' ||
+        typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(requestId)) {
+      throw new Error('请指定单一专家、工单和稳定的投递编号')
+    }
+    return send({mode:'private',to:[to],text:JSON.stringify(order),channel,parentId,
+      requestId:'bn32-order-'+requestId})
   }
 
   async function read(message) {
@@ -120,7 +135,7 @@ export async function connect(baseUrl, identity, { session = crypto.randomUUID()
     return call({ op: 'sleep', token, checkpoint: snapshot, answer, usage })
   }
 
-  return { id: identity.id, info, call, join, send, read, session: sessionState, wake, sleep, defer }
+  return { id: identity.id, info, call, join, send, sendOrder, read, session: sessionState, wake, sleep, defer }
 }
 
 async function request(url, init = {}) {
