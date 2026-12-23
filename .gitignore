@@ -1,0 +1,20 @@
+# runtime state & secrets
+data/
+*.log
+.env
+.env.*
+node_modules/
+*identity*.json
+*.key
+*.pem
+.a2a_token
+.plaza_key
+backups/
+*.corrupt-*
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+__pycache__/
+*.pyc
