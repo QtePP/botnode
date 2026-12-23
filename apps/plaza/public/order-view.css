@@ -1,0 +1,56 @@
+/* Loaded exclusively by /orders. Use the Plaza type, color and control styles. */
+body { overflow: auto; height: auto; font-variant-numeric: tabular-nums; }
+.topbar { padding: 16px max(16px, (100% - 1060px)/2); }
+a { color: var(--primary); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.readonly { margin-left: auto; font-size: 13px; color: #525c79; }
+main { width: min(1060px, 100% - 40px); margin: 32px auto; }
+.heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 26px; overflow-wrap: anywhere; }
+h2 { font-size: 16px; margin: 24px 0 12px; }
+p, #time { color: #525c79; line-height: 1.7; font-size: 13px; margin-top: 10px; }
+#notice:not(:empty) { padding: 8px 12px; background: #fff7e3; color: #82510c; border-left: 3px solid var(--human); }
+#pools { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); gap: 18px 32px; }
+#pools > div { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: center; overflow-wrap: anywhere; }
+#pools small { color: #525c79; }
+progress { width: 100%; height: 10px; accent-color: var(--primary); }
+.sheet, dialog { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.sheet { margin-top: 26px; overflow: hidden; }
+#filters { display: flex; gap: 22px; padding: 0 18px; }
+#filters button { border: none; border-bottom: 3px solid transparent; padding: 14px 0 11px; background: none; font-weight: 600; color: #525c79; }
+#filters [aria-pressed="true"] { color: #404dd6; border-color: var(--primary); }
+#filters button:focus-visible { outline-offset: -3px; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { padding: 14px 18px; border-top: 1px solid var(--line); }
+thead th { background: var(--panel-2); color: #525c79; font-size: 13px; white-space: nowrap; }
+tbody th, td:nth-child(4) { overflow-wrap: anywhere; }
+tbody small { display: block; color: #525c79; font-weight: normal; margin-top: 4px; }
+thead th:last-child, td:last-child { text-align: right; }
+td .btn { color: #404dd6; font-size: 13px; }
+[data-status] { color: #525c79; font-weight: 600; white-space: nowrap; }
+[data-status="running"], [data-status="ready"] { color: #404dd6; }
+[data-status="waiting"], [data-status="review"] { color: #92590a; }
+[data-status="sent"] { color: #137a3a; }
+[data-status="blocked"] { color: #b91c1c; }
+#empty { text-align: center; margin: 28px 12px; }
+dialog { width: min(480px, 100% - 32px); color: var(--text); padding: 22px; }
+dialog::backdrop { background: rgba(18, 22, 40, .38); }
+dialog h2 { margin-top: 0; overflow-wrap: anywhere; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; padding: 14px; background: var(--panel-2); }
+dt { color: #525c79; }
+dd { margin: 0; overflow-wrap: anywhere; }
+dialog .btn { margin-top: 14px; }
+@media (max-width: 800px) {
+  main { margin: 20px auto; width: calc(100% - 24px); }
+  #filters { gap: 14px; padding: 0 12px; font-size: 13px; }
+  thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  tbody, table { display: block; }
+  tbody tr { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; padding: 14px; align-items: center; border-top: 1px solid var(--line); }
+  th, td { border: 0; padding: 0; }
+  td:nth-child(4), td:nth-child(5) { color: #525c79; font-size: 12px; grid-column: 1 / -1; }
+  td:nth-child(4)::before { content: "所需资源 "; }
+  td:nth-child(5)::before { content: "更新于 "; }
+  td:last-child { grid-column: 1 / -1; text-align: left; }
+  td:last-child:empty { display: none; }
+}

@@ -72,6 +72,25 @@ test('non-direct mail and excluded senders never trigger a quota read or model i
   assert.equal((await first.call({ op: 'self' })).node.online, false)
 })
 
+test('transport and order messages never consume a generic model turn', async t => {
+  const { requester, first } = await network(t)
+  const fake = fixtures()
+  const input = { ...fake, allowedSenders: [requester.id] }
+  const ask = JSON.stringify({ type: 'ASK', ref: 'example', text: 'not a customer signature' })
+  await requester.send({ mode: 'private', to: [first.id], requestId: 'plaza3888-forward', text: ask })
+  assert.equal((await processOne(first, input)).reason, 'transport_only')
+  for (const type of ['ORDER','ORDER_RESULT','ORDER_WAIT']) {
+    await requester.send({ mode: 'private', to: [first.id], text: JSON.stringify({type}) })
+    assert.equal((await processOne(first, input)).reason, 'transport_only')
+  }
+  await requester.sendOrder({ to: first.id, order: { type: 'ORDER', action: 'create', orderId: 'A', text: 'fixture' },
+    requestId: 'A-1' })
+  await requester.send({ mode:'private', to:[first.id], requestId:'bn32-result-sample', text:'done' })
+  assert.equal((await processOne(first, input)).status, 'sleeping')
+  assert.deepEqual(fake.calls, [])
+  assert.equal((await first.call({op:'inbox'})).messages.length, 2)
+})
+
 test('a waiting host receives a signal only for eligible direct mail, then consumes exactly one turn', async t => {
   const { requester, first, second, ask } = await network(t)
   const fake = fixtures()

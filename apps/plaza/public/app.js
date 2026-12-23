@@ -521,6 +521,9 @@ function refreshFlow() { renderSidebarViews(); renderChat(false); renderGraph();
 async function loadState() {
   await loadV3();
   const d = await api(`/api/state?viewer=${encodeURIComponent(S.as)}`);
+  if (d.orderView && !$("#orderLink")) {
+    $("#sidebar .side-head").insertAdjacentHTML("beforeend", '<a class="link-btn" id="orderLink" href="/orders" target="_blank" rel="noopener">本机订单</a>');
+  }
   S.agents = d.agents; S.rooms = d.rooms; S.origins = d.origins || []; S.messages = d.messages; S.hops = d.hops;
   S.trajectory = d.trajectory || []; S.channels = d.channels || [];
   S.routingEnabled = d.routingEnabled;

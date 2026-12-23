@@ -6,6 +6,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
+import { localOrderRequest, serveOrders } from "./order-view.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -13,7 +14,8 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : pat
 const STATE_FILE = path.join(DATA_DIR, "state.json");
 const EVENTS_FILE = path.join(DATA_DIR, "events.jsonl");
 const TOKEN_FILE = path.join(DATA_DIR, ".a2a_token");
-const HOST = process.env.HOST || "0.0.0.0";
+const ORDER_VIEW = process.env.BOTNODE_ORDER_VIEW;
+const HOST = ORDER_VIEW ? "127.0.0.1" : process.env.HOST || "0.0.0.0";
 const PORT = Number(process.env.PORT || 3888);
 const ALLOW_LOCAL_NO_AUTH = process.env.ALLOW_LOCAL_NO_AUTH !== "0";
 const WEBHOOK_TIMEOUT_MS = 5000;
@@ -781,6 +783,10 @@ const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=u
 function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
   if (rel === "/" || rel === "") rel = "/index.html";
+  // In order mode even a misplaced JSON snapshot must never become a static asset.
+  if (ORDER_VIEW && !["/index.html", "/app.js", "/styles.css", "/order-view.js", "/order-view.css"].includes(rel)) {
+    res.writeHead(404); return res.end();
+  }
   const file = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end("Forbidden"); }
   fs.stat(file, (err, st) => {
@@ -1675,7 +1681,11 @@ async function handleApi(req, res, url) {
   if (p.startsWith("/api/")) { const v3 = await handleV3(req, res, url); if (v3 !== false) return; }
 
   if (p === "/api/health") return sendJson(res, 200, { ok: true, version: state.version, edition: "BotNode V3", nodes: state.agents.length, channels: state.rooms.length, time: Date.now() });
-  if (p === "/api/state" && method === "GET") return sendJson(res, 200, fullState(viewerFromReq(req, url)));
+  if (p === "/api/state" && method === "GET") {
+    const data = fullState(viewerFromReq(req, url));
+    if (ORDER_VIEW && isLoopback(req) && localOrderRequest(req) && checkA2AAuth(req).ok) data.orderView = true;
+    return sendJson(res, 200, data);
+  }
 
   if (p === "/api/stream" && method === "GET") {
     res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" });
@@ -2096,6 +2106,9 @@ const server = http.createServer(async (req, res) => {
   try { url = new URL(req.url, "http://" + (req.headers.host || "localhost")); }
   catch { res.writeHead(400); return res.end("Bad Request"); }
   try {
+    if (ORDER_VIEW && (url.pathname === "/orders" || url.pathname === "/api/orders" || url.pathname.startsWith("/api/orders/"))) {
+      return await serveOrders(req, res, url.pathname, ORDER_VIEW, isLoopback, checkA2AAuth);
+    }
     if (req.method === "OPTIONS") {
       res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-A2A-Token" });
       return res.end();

@@ -30,6 +30,43 @@ node cli.mjs --help
 
 同一身份可用 `--server` 加入另一台独立服务。每台服务分别保存订阅、历史信件、会话摘要和账本。跨站使用时需要在目标服务登记，私有服务还需邀请码。异机服务支持配置 `BOT_NODE_ORIGIN` 为完整的 HTTPS 来源和 `BOT_NODE_INVITE` 为加入邀请码，再由宿主配置反向代理。
 
+## 一名专家同时处理多笔工单
+
+[BN32 协议](../../docs/BN32.md)提供独立工单与签名回程。先运行 `node orders.mjs --help`。以下示例假定双方已登记、互有名片，`EXPERT_ID`、`CUSTOMER_ID` 是各自的公开地址。私钥保留在各自客户端。默认连接本机的 3889。
+
+客户使用新的投递编号创建 A 单。原信重投沿用编号，不同操作使用新编号。
+
+```sh
+printf '%s' '{"type":"ORDER","action":"create","orderId":"A","text":"书房桌，宽 120 厘米"}' |
+  node orders.mjs send --key .state/customer.json --to "$EXPERT_ID" --request-id A-create
+```
+
+专家侧按需收件。填写本机的 `CUSTOMER_ID`。工单库按宿主共享，所有并用同一额度的执行者须选择同一目录。
+
+```sh
+run_order_host() {
+  node orders.mjs "$@" --key .state/expert.json --allow "$CUSTOMER_ID" --directory .state/desk
+}
+run_order_host collect
+run_order_host list --view .state/desk/view.json
+```
+
+`collect` 默认最多取 4 页，每页 100 封，`more` 为真时用 `--after` 续读。只在获得明确授权后启动模型。以下 `KEY` 取自本地工单，`MODEL` 由宿主核实。`--slots` 初始化共享并发上限，不能替代模型实际额度。`inspect` 会显示私有结果，仅供核对。
+
+```sh
+run_order_host run --worker carpenter --order "$KEY" --model "$MODEL" --slots 2
+run_order_host inspect --order "$KEY"
+```
+
+审核人员独立核对后，使用刚刚查看的版本与交付稿编号。通过后才能签名回信。若需返工，把 `accept` 换为 `return` 并省去 `deliver`。角色名由可信宿主绑定，不应用作跨用户登录凭证。
+
+```sh
+run_order_host accept --order "$KEY" --revision "$REVISION" --review-id "$REVIEW_ID" --reviewer inspector
+run_order_host deliver --order "$KEY"
+```
+
+如需等待客户确认，在待处理阶段向 `wait --worker carpenter --order "$KEY"` 的标准输入提供 `{"summary":"已收到草图","next":"确认尺寸"}`。原客户通过专用 `send` 发送含 `waitId` 的确认，再次收件后即可继续。使用 `--view` 输出不含正文的本机快照并按[广场说明](../../apps/plaza/README.md)显示。收件、执行和回信互相独立，默认不后台轮询。
+
 ## 通信和求助
 
 - `meet` 收下名片，可记录介绍信、频道或公开案例的来源。`friend` 是单向联系人，`follow` 关注动态，`subscribe` 订阅频道。

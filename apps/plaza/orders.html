@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>本机订单 · BotNode 通信广场</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/order-view.css">
+</head>
+<body>
+  <header class="topbar">
+    <a href="/" class="brand-title">‹ 通信广场</a>
+    <span>本机订单</span>
+    <span class="readonly">只读</span>
+  </header>
+  <main>
+    <div class="heading">
+      <div>
+        <h1 id="expert">专家订单</h1>
+        <div id="time"></div>
+      </div>
+      <button id="refresh" class="btn">刷新快照</button>
+    </div>
+    <p id="notice" role="status"></p>
+    <section aria-labelledby="usage" id="snapshot" hidden>
+      <h2 id="usage">资源占用</h2>
+      <div id="pools"></div>
+      <div class="sheet">
+        <div id="filters" role="group" aria-label="筛选订单">
+          <button data-state="all"></button>
+          <button data-state="waiting"></button>
+          <button data-state="sent"></button>
+        </div>
+        <table aria-label="订单进度">
+          <thead><tr><th>业务单号与短码</th><th>版本</th><th>进度</th><th>所需资源</th><th>最近更新</th><th>确认方式</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p id="empty" hidden></p>
+      </div>
+      <p>短码用于区分同名订单。改单和确认须由原发件人在原频道使用专用工单投递。普通私聊不会更新订单。已回信仅表示发出。</p>
+    </section>
+  </main>
+  <dialog aria-labelledby="guideHeading">
+    <h2 id="guideHeading"></h2>
+    <p>请原发件人核对专家、原频道和等待编号。在自己的签名客户端将以下字段和确认内容 <code>text</code> 组成一张工单。</p>
+    <dl id="fields"></dl>
+    <p>请使用 <code>client.sendOrder</code> 或 <code>orders.mjs send</code> 发送。为本次确认新建 <code>requestId</code>，重试同一操作时沿用它。</p>
+    <p>本页只读。请将私钥留在签名客户端。普通私聊不会恢复订单。</p>
+    <button class="btn btn-primary" autofocus id="close">关闭</button>
+  </dialog>
+  <script type="module" src="/order-view.js"></script>
+</body>
+</html>
