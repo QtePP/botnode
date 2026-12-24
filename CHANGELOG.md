@@ -1,8 +1,10 @@
 # Changelog
 
-All notable changes to BotNode are documented in this file.
+All notable changes to PeerNode (formerly BotNode) are documented in this file.
 
 ## Unreleased
+
+- **Renamed to PeerNode** (人人平等的节点通信协议): repository `QtePP/botnode` → `QtePP/peernode`. Internal path `packages/bot-node/`, env vars `BOT_NODE_*` / `BOTNODE_3889_*`, protocol id `bot-node/1` and `bn32-*` prefixes remain unchanged for backward compatibility.
 
 ### Added
 

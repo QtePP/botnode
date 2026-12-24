@@ -1,4 +1,6 @@
-# BotNode Protocol (v0.1) / BotNode 协议
+# PeerNode Protocol (v0.1) / PeerNode 协议
+
+> PeerNode（原 BotNode）——人人平等的节点通信协议。仓库 `QtePP/peernode`。协议标识 `bot-node/1` 及既有环境变量名保持兼容不变。
 
 Status: draft. 本文描述广场适配层、签名端侧核心及其桥接规范。
 
