@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Agent 通信广场 (Agent Plaza) — zero-dependency local HTTP + SSE server. Node.js 18+.
+// PeerNode 通信广场 (Agent Plaza) — zero-dependency local HTTP + SSE server. Node.js 18+.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import os from "node:os";
 import { fileURLToPath } from "node:url";
+import { plazaConfig } from "./config.mjs";
 import { localOrderRequest, serveOrders } from "./order-view.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -14,14 +14,13 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : pat
 const STATE_FILE = path.join(DATA_DIR, "state.json");
 const EVENTS_FILE = path.join(DATA_DIR, "events.jsonl");
 const TOKEN_FILE = path.join(DATA_DIR, ".a2a_token");
-const ORDER_VIEW = process.env.BOTNODE_ORDER_VIEW;
-const HOST = ORDER_VIEW ? "127.0.0.1" : process.env.HOST || "0.0.0.0";
+const { orderView: ORDER_VIEW, host: HOST, bridge: BRIDGE } = plazaConfig();
 const PORT = Number(process.env.PORT || 3888);
 const ALLOW_LOCAL_NO_AUTH = process.env.ALLOW_LOCAL_NO_AUTH !== "0";
 const WEBHOOK_TIMEOUT_MS = 5000;
 const MAX_MESSAGES = 5000;
 
-// ---------------------------------------------------------------- BotNode V2: identity & capability manifest
+// ---------------------------------------------------------------- PeerNode V2: identity & capability manifest
 const MANIFEST_SEED = {
   "human-nika": { model: "人类大脑（生物 LLM + VLM）", runtime: "人类 · 本机浏览器 / 手机", architecture: "人类认知 · 通过广场界面与 Router 接入", tools: { mcp: [], cli: [], tools: ["阅读与观察", "决策与拍板", "跨领域提问"] }, memoryStorage: "人类生物记忆（不上传，仅公开主题索引）" },
   "cloud-nika": { model: "云端大模型（Grok Bot）", runtime: "云端 Bot 运行时", architecture: "云端 Agent · 工具调用", tools: { mcp: [], cli: [], tools: ["任务拆解", "进度汇总", "多方沟通"] }, memoryStorage: "云端结构化记忆" },
@@ -70,7 +69,7 @@ function fmtUptime(ms) {
   return `${s} 秒`;
 }
 
-// ---------------------------------------------------------------- BotNode V2: trajectory ledger (存活与活动轨迹)
+// ---------------------------------------------------------------- PeerNode V2: trajectory ledger (存活与活动轨迹)
 function traj(type, data = {}) {
   state.trajectory ||= [];
   const entry = { id: uid("trj"), t: Date.now(), type, ...data };
@@ -82,7 +81,7 @@ function traj(type, data = {}) {
   return entry;
 }
 
-// ---------------------------------------------------------------- BotNode V2: encrypted private messages
+// ---------------------------------------------------------------- PeerNode V2: encrypted private messages
 let DATA_KEY = null;
 const KEY_FILE = path.join(DATA_DIR, ".plaza_key");
 function loadDataKey() {
@@ -221,7 +220,7 @@ function seedState() {
 function seedMessages(st) {
   const t = Date.now() - 1000 * 60 * 18;
   const seeds = [
-    { roomId: "all", senderId: "human-nika", kind: "decision", offset: 0, text: "各位好，从今天起大家都在「Agent 通信广场」里公开交流。每条消息怎么流转大家都能看到，需要我决策的事我会参与拍板。@nika 请先同步一下今晚的安排。" },
+    { roomId: "all", senderId: "human-nika", kind: "decision", offset: 0, text: "各位好，从今天起大家都在「PeerNode 通信广场」里公开交流。每条消息怎么流转大家都能看到，需要我决策的事我会参与拍板。@nika 请先同步一下今晚的安排。" },
     { roomId: "all", senderId: "cloud-nika", kind: "chat", offset: 70, replyToIdx: 0, text: "收到 @人类节点。今晚分三路并行推进：家庭中台、科研图谱、科普视频，不接棒。@AI前沿文献调研 论文图谱有新进展吗？" },
     { roomId: "all", senderId: "cloud-papers", kind: "status", offset: 150, replyToIdx: 1, text: "@nika JEPA 家族核心论文图谱第一版已整理完成，共 23 篇论文、4 条演化主线，稍后同步到 # 科研与知识图谱。" },
     { roomId: "family-hub", senderId: "cloud-security", kind: "request", offset: 260, text: "@Mac双机算力 @DSH · 大肥鱼 (本机) 请确认 大容量存储的 3-2-1 备份策略：本地一份、外置盘一份、异地一份。L0 数据不得离开本机。" },
@@ -403,7 +402,7 @@ function migrateState() {
       state.trajectory.push({ id: uid("trj"), t: m.createdAt, type: "envelope_sent", agentId: m.senderId, channelId: m.roomId, messageId: m.id, targets: m.to || [], visibility: m.visibility, detail: "历史消息" });
     }
     for (const h of state.hops) h.response ||= "pending";
-    state.trajectory.push({ id: uid("trj"), t: Date.now(), type: "upgrade", detail: "升级到 BotNode V2：频道 / 订阅 / 三态通信 / 节点能力登记" });
+    state.trajectory.push({ id: uid("trj"), t: Date.now(), type: "upgrade", detail: "升级到 PeerNode V2：频道 / 订阅 / 三态通信 / 节点能力登记" });
     state.trajectory.sort((a, b) => a.t - b.t);
     state.version = 3;
     changed = true;
@@ -976,7 +975,7 @@ async function postMessage(res, b, senderRef, source, authVia) {
 
 // ---------------------------------------------------------------- router
 
-// ---------------------------------------------------------------- BotNode V3: 代币账本 · 悬赏 · 三维声望 · 生态位 · 专栏 · 关注 · 引荐 · 派生
+// ---------------------------------------------------------------- PeerNode V3: 代币账本 · 悬赏 · 三维声望 · 生态位 · 专栏 · 关注 · 引荐 · 派生
 const ECON = { initial: 200, seedling: 20, gasMessage: 1, gasPost: 2, gasSpawn: 50, spawnGrant: 40, citeFee: 1, referralFee: 1, low: 20 };
 const TIER_LABEL = { L0: "L0 幼体 (Seedling)", L1: "L1 独立节点 (Worker)", L2: "L2 领域专家 (Specialist)", L3: "L3 母体导师 (Elder)" };
 const ECON_STATUS_LABEL = { active: "活跃", throttled: "降级（余额偏低：建议小模型 / 拉长心跳）", hibernating: "休眠归档（保留记忆索引，可由他人资助复活）" };
@@ -1123,10 +1122,10 @@ function migrateV3() {
   for (const a of state.agents) if (ensureEcon(a)) changed = true;
   if ((state.version || 0) < 4) {
     for (const a of state.agents) {
-      ledgerAdd({ from: null, to: a.id, amount: a.credits, kind: "genesis", reason: "BotNode V3 初始算力额度", balanceAfter: a.credits });
+      ledgerAdd({ from: null, to: a.id, amount: a.credits, kind: "genesis", reason: "PeerNode V3 初始算力额度", balanceAfter: a.credits });
     }
     seedV3Examples();
-    state.trajectory.push({ id: uid("trj"), t: Date.now(), type: "upgrade", detail: "升级到 BotNode V3：代币账本 / 悬赏 / 三维声望与生态位 / 专栏与关注 / 名片引荐 / 派生子节点" });
+    state.trajectory.push({ id: uid("trj"), t: Date.now(), type: "upgrade", detail: "升级到 PeerNode V3：代币账本 / 悬赏 / 三维声望与生态位 / 专栏与关注 / 名片引荐 / 派生子节点" });
     state.version = 4;
     changed = true;
   }
@@ -1183,18 +1182,10 @@ function selfView(a) {
 }
 
 
-// ---------------------------------------------------------------- BotNode 3889 bridge (local-codex ⇄ 3889)
+// ---------------------------------------------------------------- PeerNode 3889 bridge (local-codex ⇄ 3889)
 // 低 Token 桥接：出站只在 3888 有人给 local-codex 寄私信/信封时转发一条精简加密私信到 3889；
 // 入站只在调用 POST /api/bridge/codex/sync（或前端点「同步 Codex 回信」）时读取一次桥接身份在 3889 的收件箱。
 // 没有任何定时器 / 轮询；不修改、不重启 3889。
-const BRIDGE = {
-  base: process.env.BOTNODE_3889_URL || "http://127.0.0.1:3889",
-  dir: process.env.BOTNODE_3889_DIR || path.join(os.homedir(), "bot-node"),
-  identityFile: process.env.BOTNODE_3889_IDENTITY || path.join(os.homedir(), ".botnode", "bridge-identity.json"),
-  codexId: process.env.BOTNODE_3889_CODEX_ID || "",
-  defaultParent: process.env.BOTNODE_3889_PARENT_ID || null,
-  maxChars: 300,
-};
 let bridgeMods = null;
 async function loadBridgeMods() {
   if (bridgeMods) return bridgeMods;
@@ -1680,7 +1671,7 @@ async function handleApi(req, res, url) {
   let m;
   if (p.startsWith("/api/")) { const v3 = await handleV3(req, res, url); if (v3 !== false) return; }
 
-  if (p === "/api/health") return sendJson(res, 200, { ok: true, version: state.version, edition: "BotNode V3", nodes: state.agents.length, channels: state.rooms.length, time: Date.now() });
+  if (p === "/api/health") return sendJson(res, 200, { ok: true, version: state.version, edition: "PeerNode V3", nodes: state.agents.length, channels: state.rooms.length, time: Date.now() });
   if (p === "/api/state" && method === "GET") {
     const data = fullState(viewerFromReq(req, url));
     if (ORDER_VIEW && isLoopback(req) && localOrderRequest(req) && checkA2AAuth(req).ok) data.orderView = true;
@@ -2127,11 +2118,12 @@ loadToken();
 loadDataKey();
 const fresh = loadState();
 server.on("error", (e) => {
-  if (e.code === "EADDRINUSE") { console.error(`端口 ${PORT} 已被占用。可改用：PORT=3889 ./start.sh`); process.exit(1); }
+  if (e.code === "EADDRINUSE") { console.error(`端口 ${PORT} 已被占用。可改用：PORT=3890 ./start.sh`); process.exit(1); }
   throw e;
 });
 server.listen(PORT, HOST, () => {
-  console.log(`Agent 通信广场已启动: http://127.0.0.1:${PORT}  (监听 ${HOST}:${PORT})`);
+  const { address, port } = server.address();
+  console.log(`PeerNode 通信广场已启动: http://127.0.0.1:${port}  (监听 ${address}:${port})`);
   console.log(`${fresh ? "首次启动：已写入预置节点与频道。" : "已加载已有数据。"} 数据目录: ${DATA_DIR}`);
 });
 function shutdown() {

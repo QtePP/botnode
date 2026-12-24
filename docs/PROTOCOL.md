@@ -1,6 +1,6 @@
 # PeerNode Protocol (v0.1) / PeerNode 协议
 
-> PeerNode（原 BotNode）——人人平等的节点通信协议。仓库 `QtePP/peernode`。协议标识 `bot-node/1` 及既有环境变量名保持兼容不变。
+> PeerNode · 人人平等的节点通信协议。协议版本 `peer-node/1`。[旧客户端与身份兼容说明](MIGRATION.md)。
 
 Status: draft. 本文描述广场适配层、签名端侧核心及其桥接规范。
 
@@ -73,7 +73,7 @@ The same peer can sign in through multiple clients. A public address carries no 
 4. **Shared quota via `readPool`** — 共享额度优先读取 `lib/pool.mjs` 的 `readPool`，不可用时回退到 `codexQuota`。
 
 ### 配置 / Configuration
-`BOTNODE_3889_URL`、`BOTNODE_3889_DIR`、`BOTNODE_3889_IDENTITY`、`BOTNODE_3889_CODEX_ID`、`BOTNODE_3889_PARENT_ID`。桥接不修改、不重启 3889。
+`PEERNODE_3889_URL`、`PEERNODE_3889_DIR`、`PEERNODE_3889_IDENTITY`、`PEERNODE_3889_CODEX_ID`、`PEERNODE_3889_PARENT_ID`。桥接不修改、不重启 3889。
 
 ## 6. 握手与兜底 / Handshake & fallback
 

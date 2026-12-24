@@ -8,8 +8,8 @@
 
 ## 宿主接入
 
-1. 调用 [installKnowledge](../packages/bot-node/lib/order-knowledge.mjs) 初始化工单库。宿主按已认证的专家地址调用 `readHandbook(db, expert)`，把返回的版本号与工单一起保存。恢复时显式传回固定版本，包含 0。找不到指定版本会报错。
-2. 宿主在 [atomic](../packages/bot-node/lib/store.mjs) 的 `BEGIN IMMEDIATE` 事务内核对交付状态、订单版本和实际提交者，再调用 `proposeLesson(db, {expert, orderId, revision, worker, lesson, now})`。此处 `orderId` 传入 [工单](BN32.md) 的内部 `key`。客户自己填写的编号可能重名。
+1. 调用 [installKnowledge](../packages/peer-node/lib/order-knowledge.mjs) 初始化工单库。宿主按已认证的专家地址调用 `readHandbook(db, expert)`，把返回的版本号与工单一起保存。恢复时显式传回固定版本，包含 0。找不到指定版本会报错。
+2. 宿主在 [atomic](../packages/peer-node/lib/store.mjs) 的 `BEGIN IMMEDIATE` 事务内核对交付状态、订单版本和实际提交者，再调用 `proposeLesson(db, {expert, orderId, revision, worker, lesson, now})`。此处 `orderId` 传入 [工单](BN32.md) 的内部 `key`。客户自己填写的编号可能重名。
 3. 复核时，在同一写事务内先用 `inspectLesson(db, expert, id)` 回查来源，核对对应交付仍有效及复核人有权限，再调用 `reviewLesson(db, {expert, id, reviewer, accept, now})`。提交和复核时都使用宿主核实的稳定身份，`accept` 为布尔值，`now` 为整数毫秒。出错由宿主回滚整个事务。
 4. 只向分身传递 `readHandbook(db, expert, version)` 返回的冻结快照。跨适配器传输时，使用 `assertHandbook(value)` 返回的新副本。它只检查结构与词表，来源和版本仍由宿主确定。工艺不授予工具或模型调用权。
 
@@ -30,4 +30,4 @@
 
 ## 隔离复测
 
-在仓库根目录执行 `node --test packages/bot-node/test/order-knowledge.test.mjs`。测试使用合成输入与临时 SQLite，覆盖多专家和固定版本、拒绝与重试、同一工艺跨单去重、私有字段拦截、事务回滚和恢复。8 个线程同时争用 4 份提案，预期 4 项通过、4 项冲突、1 个工艺版本。宿主对真实身份和交付状态的授权校验需要单独联调。
+在仓库根目录执行 `node --test packages/peer-node/test/order-knowledge.test.mjs`。测试使用合成输入与临时 SQLite，覆盖多专家和固定版本、拒绝与重试、同一工艺跨单去重、私有字段拦截、事务回滚和恢复。8 个线程同时争用 4 份提案，预期 4 项通过、4 项冲突、1 个工艺版本。宿主对真实身份和交付状态的授权校验需要单独联调。

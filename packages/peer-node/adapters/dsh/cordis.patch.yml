@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-peer-node
+      name: '@local/dsh-peer-node'

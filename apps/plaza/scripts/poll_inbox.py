@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent 通信广场 — 收件箱实时监听（仅使用 Python 3 标准库）。
+"""PeerNode 通信广场 — 收件箱实时监听（仅使用 Python 3 标准库）。
 
 供本机 DSH / Codex 等 Agent 接收别人 @ 自己的消息。
 
@@ -104,7 +104,7 @@ def report_self(base, agent, token, as_json=False):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="监听 Agent 通信广场收件箱")
+    ap = argparse.ArgumentParser(description="监听 PeerNode 通信广场收件箱")
     ap.add_argument("--agent", required=True, help="agentId 或名称，如 local-dsh / local-codex")
     ap.add_argument("--url", default=os.environ.get("PLAZA_URL", "http://127.0.0.1:3888"))
     ap.add_argument("--room", help="只看某个频道，如 family-hub")

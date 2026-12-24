@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Agent 通信广场 — 本机启动脚本
+# PeerNode 通信广场 — 本机启动脚本
 set -e
 cd "$(dirname "$0")"
 
@@ -16,17 +16,18 @@ fi
 echo "✅ Node.js $NODE_VER"
 
 export PORT="${PORT:-3888}"
-if [ -n "${BOTNODE_ORDER_VIEW:-}" ]; then
+ORDER_VIEW="${PEERNODE_ORDER_VIEW:-${BOTNODE_ORDER_VIEW:-}}"
+if [ -n "$ORDER_VIEW" ]; then
   export HOST=127.0.0.1
 else
   export HOST="${HOST:-0.0.0.0}"
 fi
 
 echo ""
-echo "🛰️  Agent 通信广场 启动中…"
+echo "🛰️  PeerNode 通信广场 启动中…"
 echo "   本机访问:   http://127.0.0.1:${PORT}"
 
-if [ -z "${BOTNODE_ORDER_VIEW:-}" ]; then
+if [ -z "$ORDER_VIEW" ]; then
   LAN_IP=""
   if command -v ipconfig >/dev/null 2>&1; then
     for IF in en0 en1 en2; do

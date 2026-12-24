@@ -324,7 +324,7 @@ pre.json { background: #0f172a; color: #dbe4ff; border-radius: 9px; padding: 9px
 .me-chip { white-space: nowrap; }
 .composer-tools .kind-select { flex-wrap: wrap; }
 
-/* ---------- BotNode V2 ---------- */
+/* ---------- PeerNode V2 ---------- */
 .ver-tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: #eef2ff; color: #4338ca; vertical-align: middle; }
 .topic-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .sub-btn { border: 1px solid var(--line-strong, #d1d5db); background: #fff; border-radius: 999px; font-size: 11px; padding: 1px 6px; margin-left: -4px; cursor: pointer; color: #6b7280; }
@@ -354,7 +354,7 @@ pre.json { background: #0f172a; color: #dbe4ff; border-radius: 9px; padding: 9px
 .traj-line { display: flex; gap: 8px; padding: 4px 0; border-bottom: 1px solid #f3f4f6; font-size: 13px; }
 .traj-time { color: #9ca3af; white-space: nowrap; }
 
-/* ---------- BotNode V3 ---------- */
+/* ---------- PeerNode V3 ---------- */
 .tier-badge { font-size: 10px; padding: 0 5px; border-radius: 6px; background: #f3f4f6; color: #374151; margin-right: 3px; white-space: nowrap; }
 .tier-badge.tier-L0 { background: #f0fdf4; color: #15803d; }
 .tier-badge.tier-L2 { background: #eef2ff; color: #4338ca; }
