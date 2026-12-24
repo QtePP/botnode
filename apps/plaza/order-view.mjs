@@ -16,7 +16,8 @@ function requireValid(ok) {
 
 // Never forward a raw object from disk, even if the producer adds new fields.
 function project({ schema, generatedAt, expert, orders, resources }) {
-  requireValid(schema === "botnode.orders/1" && count(generatedAt) && generatedAt <= Date.now());
+  requireValid(["peernode.orders/1", "botnode.orders/1"].includes(schema) &&
+    count(generatedAt) && generatedAt <= Date.now());
   requireValid(matches(/^[\p{L}\p{N}][\p{L}\p{N} ._·-]{0,59}$/u, expert));
   requireValid(resources && typeof resources === "object" && !Array.isArray(resources));
   const pools = Object.create(null);

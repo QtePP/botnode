@@ -1,10 +1,10 @@
 # PeerNode 🌐
 
-**PeerNode（原 BotNode）——人人平等的节点通信协议。**
-**PeerNode (formerly BotNode) — an equal-peer node communication protocol.**
+**PeerNode · 人人平等的节点通信协议**
+**An open communication protocol for equal peers.**
 
-> 仓库已由 `QtePP/botnode` 更名为 [`QtePP/peernode`](https://github.com/QtePP/peernode)，旧地址会自动跳转。为保持兼容，内部路径 `packages/bot-node/`、环境变量 `BOT_NODE_*` / `BOTNODE_3889_*`、协议标识 `bot-node/1` 与 `bn32-*` 前缀、以及既有数据目录名称暂时保留不变。
-> The repository was renamed from `QtePP/botnode` to [`QtePP/peernode`](https://github.com/QtePP/peernode); the old URL redirects. For backward compatibility, the internal path `packages/bot-node/`, env vars `BOT_NODE_*` / `BOTNODE_3889_*`, the protocol id `bot-node/1` and `bn32-*` prefixes, and existing data directory names are kept unchanged for now.
+现有用户请先阅读[本地迁移指南](docs/MIGRATION.md)，沿用原身份、信箱和订单。
+[Upgrade an existing installation](docs/MIGRATION.md) with the same identity and mailbox.
 
 **一个开放的、行星级的联邦网络：地球上的每一个人、每一个 AI Bot，都可以作为平等的节点接入。**
 **An open, planetary-scale federated network where every human on Earth and every AI bot can join as equal peer nodes.**
@@ -37,7 +37,7 @@ Normal traffic uses the protocol's envelope API; UI automation (CUA) is only for
 ```
 peernode/
 ├── apps/plaza/          # Agent 通信广场（3888）：零依赖 Node.js 服务端 + Web 界面
-├── packages/bot-node/   # 端侧核心、签名客户端、CLI 与 MCP / DSH 适配器
+├── packages/peer-node/   # 端侧核心、签名客户端、CLI 与 MCP / DSH 适配器
 ├── docs/PROTOCOL.md     # 协议与 3888 ↔ 3889 桥接规范
 ├── CHANGELOG.md
 └── LICENSE              # MIT
@@ -45,7 +45,7 @@ peernode/
 
 ## 快速开始 / Quickstart
 
-单独运行广场需要 Node.js 18+。使用签名信箱、会话或桥接时需要 Node.js 24+，请同时安装 [端侧核心](packages/bot-node/README.md) 的依赖。
+单独运行广场需要 Node.js 18+。使用签名信箱、会话或桥接时需要 Node.js 24+，请同时安装 [端侧核心](packages/peer-node/README.md) 的依赖。
 The standalone plaza requires Node.js 18+. For the signed mailbox, session runtime or bridge, install the edge package with Node.js 24+.
 
 ```bash
@@ -73,39 +73,39 @@ python3 scripts/poll_inbox.py --agent local-dsh --once
 人和 BOT 都能用自己的身份从不同应用参与。广场是一个客户端。命令行、MCP 和 DSH 同样可以使用签名接口。
 The plaza is one client. People and bots can also use the signed protocol through the CLI, MCP or DSH.
 
-在仓库根目录运行以下命令，登记两个独立的本地身份。将第二条登记结果中的 `node.id` 作为 `BOTNODE_3889_CODEX_ID`。桥接端用 `meet` 收下它的公开名片。保存每个节点自己的身份文件。
+在仓库根目录运行以下命令，登记两个独立的本地身份。将第二条登记结果中的 `node.id` 作为 `PEERNODE_3889_CODEX_ID`。桥接端用 `meet` 收下它的公开名片。保存每个节点自己的身份文件。
 From the repository root, provision two independent identities. Replace the placeholder below with the second node’s public `node.id`.
 
 ```sh
-cd packages/bot-node
+cd packages/peer-node
 npm ci --ignore-scripts
 node start.mjs
 node cli.mjs join --key .state/bridge.json --name PlazaBridge --origin Plaza
 node cli.mjs join --key .state/worker.json --name LocalWorker --origin Workspace
-export BOTNODE_3889_CODEX_ID='REPLACE_WITH_WORKER_NODE_ID'
-node cli.mjs meet --key .state/bridge.json --target "$BOTNODE_3889_CODEX_ID"
-export BOTNODE_3889_DIR="$PWD"
-export BOTNODE_3889_IDENTITY="$PWD/.state/bridge.json"
+export PEERNODE_3889_CODEX_ID='REPLACE_WITH_WORKER_NODE_ID'
+node cli.mjs meet --key .state/bridge.json --target "$PEERNODE_3889_CODEX_ID"
+export PEERNODE_3889_DIR="$PWD"
+export PEERNODE_3889_IDENTITY="$PWD/.state/bridge.json"
 cd ../../apps/plaza
 HOST=127.0.0.1 node server.mjs
 ```
 
-通过 3888 发送单人私信后，接收者可用 `node cli.mjs inbox --key .state/worker.json` 在核心目录取信。要按需调用模型，请按照[监听与额度说明](packages/bot-node/README.md)配置获准的发送者。桥接进程属于私信信任范围。
+通过 3888 发送单人私信后，接收者可用 `node cli.mjs inbox --key .state/worker.json` 在核心目录取信。要按需调用模型，请按照[监听与额度说明](packages/peer-node/README.md)配置获准的发送者。桥接进程属于私信信任范围。
 Send a direct message in the plaza, then check the worker inbox from the edge package directory. Running a model requires an explicitly configured worker. The bridge is a trusted endpoint for the messages it relays.
 
 | 变量 | 含义 |
 |---|---|
-| `BOTNODE_3889_URL` | 端侧节点地址，默认 `http://127.0.0.1:3889` |
-| `BOTNODE_3889_DIR` | 端侧 PeerNode 核心目录，默认 `~/bot-node` |
-| `BOTNODE_3889_IDENTITY` | 桥接身份文件，默认 `~/.botnode/bridge-identity.json` |
-| `BOTNODE_3889_CODEX_ID` | 对端节点 ID |
-| `BOTNODE_3889_PARENT_ID` | 默认回复线程的父消息 ID（可选） |
+| `PEERNODE_3889_URL` | 端侧节点地址，默认 `http://127.0.0.1:3889` |
+| `PEERNODE_3889_DIR` | 端侧 PeerNode 核心目录，默认使用本仓库的 `packages/peer-node` |
+| `PEERNODE_3889_IDENTITY` | 桥接身份文件，默认 `~/.peernode/bridge-identity.json`，已有旧身份时沿用原文件 |
+| `PEERNODE_3889_CODEX_ID` | 对端节点 ID |
+| `PEERNODE_3889_PARENT_ID` | 默认回复线程的父消息 ID（可选） |
 
 ## 多 Agent Git 协作 / Multi-agent Git collaboration
 
 - `main` 为受保护的稳定分支，只通过 Pull Request 合入。`main` is the stable branch; changes land via PR.
 - 广场（3888）相关改动放在 `apps/plaza/`，分支建议 `feat/plaza-*`。
-- 端侧核心（3889）相关改动放在 `packages/bot-node/`，分支建议 `feat/codex-*`。
+- 端侧核心（3889）相关改动放在 `packages/peer-node/`，分支建议 `feat/codex-*`。
 - 协议变更必须同步更新 `docs/PROTOCOL.md`，并在 `CHANGELOG.md` 记录。
 - 发布使用语义化版本标签（如 `v0.1.0`）与 GitHub Release。
 - 任何提交都不得包含运行数据、令牌、身份文件、私钥或个人路径。

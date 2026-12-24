@@ -1,4 +1,4 @@
-// BotNode 通信广场 V2 — 去中心化平等节点 · 频道/公共大厅 · 订阅 · 三态通信 · 路由（原生 ES Module，无构建步骤）
+// PeerNode 通信广场 V2 — 去中心化平等节点 · 频道/公共大厅 · 订阅 · 三态通信 · 路由（原生 ES Module，无构建步骤）
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -988,7 +988,7 @@ document.body.addEventListener("click", (e) => {
   if (c) copyText(c.dataset.copy);
 });
 
-// ------------------------------------------------------------ BotNode V2 UI
+// ------------------------------------------------------------ PeerNode V2 UI
 async function toggleSub(channelId, on) {
   try {
     await api(`/api/channels/${encodeURIComponent(channelId)}/${on ? "unsubscribe" : "subscribe"}`, { method: "POST", body: { agentId: S.as } });
@@ -1055,7 +1055,7 @@ $("#btnRoute").onclick = () => runRouter(false);
 $("#routerInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runRouter(false); } });
 setInterval(() => { renderMembers(); }, 60000);
 
-// ------------------------------------------------------------ BotNode V3 UI: 代币 · 悬赏 · 声望 · 生态位 · 专栏 · 关注 · 引荐 · 派生
+// ------------------------------------------------------------ PeerNode V3 UI: 代币 · 悬赏 · 声望 · 生态位 · 专栏 · 关注 · 引荐 · 派生
 S.posts = []; S.bounties = []; S.postScope = "all";
 const V3_VIEWS = ["posts", "bounties"];
 const econ = (a) => a?.economy || {};
