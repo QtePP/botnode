@@ -12,15 +12,19 @@
     "./host": "./lib/http.mjs",
     "./quota": "./lib/pool.mjs",
     "./orders": "./lib/order-desk.mjs",
-    "./order-runtime": "./lib/order-runtime.mjs"
+    "./order-runtime": "./lib/order-runtime.mjs",
+    "./bot-adapter": "./adapters/bot-adapter/index.mjs",
+    "./triage": "./adapters/bot-adapter/triage.mjs"
   },
-  "engines": {"node": ">=24"},
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs",
     "node": "node cli.mjs",
     "orders": "node orders.mjs",
-    "test:adapters": "node --test adapters/codex/*.test.mjs adapters/dsh/*.test.mjs"
+    "test:adapters": "node --test adapters/codex/*.test.mjs adapters/dsh/*.test.mjs adapters/bot-adapter/*.test.mjs"
   },
   "dependencies": {
     "jose": "6.2.18"

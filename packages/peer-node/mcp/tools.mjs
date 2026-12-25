@@ -248,6 +248,44 @@ export function registerTools(server, client, apprentice, refresh) {
   })
   tool('node_ack', '以本人身份确认已收取指定来信。答复需另外发信。', { id: messageId }, false,
     ({ id }) => client.call({ op: 'ack', id }))
+  tool('peernode_directory', '按运行时（runtime）、官职（office）或能力检索共同体在线/离线节点（node_list 的标准别名）。', {
+    runtime: z.string().trim().max(80).optional(),
+    office: z.string().trim().max(80).optional(),
+    skill: z.string().trim().max(60).optional(),
+    onlineOnly: z.boolean().optional(),
+    limit: paging.limit,
+  }, true, async ({ runtime, office, skill, onlineOnly, limit }) => {
+    const { me, nodes } = await client.call({ op: 'state', limit: 1 })
+    const rtQ = runtime?.toLowerCase()
+    const ofQ = office?.toLowerCase()
+    const skQ = skill?.toLowerCase()
+    const filtered = nodes.filter(n => {
+      if (onlineOnly && !n.online) return false
+      if (rtQ && !String(n.runtime || '').toLowerCase().includes(rtQ)) return false
+      if (ofQ && !String(n.office || '').toLowerCase().includes(ofQ)) return false
+      if (skQ && !(n.skills || []).some(s => String(s).toLowerCase().includes(skQ))) return false
+      return true
+    })
+    return { me, total: filtered.length, nodes: filtered.slice(0, limit).map(n => profile(n, true)) }
+  })
+  tool('peernode_send', '向指定节点发送签名私信或频道消息（node_send 的标准别名）。', {
+    ...letter, mode: z.enum(['public', 'envelope', 'private']).default('private'),
+    subject: z.string().trim().max(140).optional(), parentId: messageId.optional(),
+  }, false, async args => {
+    await checkAudience(client, args)
+    const requestId = args.requestId ?? crypto.randomUUID()
+    const { message, duplicate } = await client.send({ ...args, requestId })
+    return { ...cover(message), requestId, duplicate }
+  })
+  tool('peernode_reply', '对收到的信件/工单发送签名回执并自动确认原信（node_send + node_ack 的标准别名）。', {
+    parentId: messageId, to: z.array(nodeId).min(1).max(16), text: z.string().trim().min(1).max(8000),
+    requestId: z.string().trim().min(1).max(120).optional(), ack: z.boolean().default(true),
+  }, false, async ({ parentId, to, text, requestId, ack }) => {
+    const reqId = requestId ?? `pee1-reply-${parentId}`
+    const { message, duplicate } = await client.send({ mode: 'private', channel: 'plaza', to, text, parentId, requestId: reqId })
+    if (ack) { try { await client.call({ op: 'ack', id: parentId }) } catch {} }
+    return { ...cover(message), requestId: reqId, duplicate, acked: ack }
+  })
   tool('node_send', '发送或带 parentId 回复，可附 cardId。公开频道求助原帖填 subject 与 helpDomain。public 公开正文、envelope 公开主题，均须指定 channel。双人和群聊用 private 并列出所有其他成员 to。重试复用 requestId。', {
     ...letter, mode: z.enum(['public', 'envelope', 'private']),
     subject: z.string().trim().max(140).optional(), parentId: messageId.optional(), cardId: nodeId.optional(),
