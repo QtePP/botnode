@@ -29,6 +29,27 @@ function matchesWork(text, query, hints) {
     || subjects(text).some(term => contains(query, term));
 }
 
+function extractEmergentExpert(node) {
+  const raw = node?.sessionExpert || node?.emergentExpert || (node?.expert && typeof node.expert === 'object' ? node.expert : null);
+  if (!raw || typeof raw !== 'object') return null;
+  const memories = Array.isArray(raw.memories) ? raw.memories : [];
+  const authoredTools = Array.isArray(raw.authoredTools) ? raw.authoredTools : [];
+  const verifiedMilestones = Array.isArray(raw.verifiedMilestones) ? raw.verifiedMilestones : [];
+  const isExpert = raw.isExpert === true
+    || raw.expert?.isExpert === true
+    || (memories.length > 0 && authoredTools.length > 0 && verifiedMilestones.length > 0);
+  const toolTerms = authoredTools.flatMap(t => [
+    typeof t === 'string' ? t : t?.name,
+    typeof t === 'object' ? t?.description : '',
+  ].filter(Boolean).map(normalize));
+  const memoryTerms = memories.flatMap(m => [
+    typeof m === 'string' ? m : m?.topic,
+    typeof m === 'object' ? m?.summary : '',
+    ...(Array.isArray(m?.tags) ? m.tags : []),
+  ].filter(Boolean).map(normalize));
+  return { isExpert, memoriesCount: memories.length, authoredToolsCount: authoredTools.length, milestonesCount: verifiedMilestones.length, toolTerms, memoryTerms };
+}
+
 function scoreCandidate(node, {query, querySubjects, toolQuery, required}) {
   const tools = (node.tools ?? []).map(normalize);
   if (!required.every(tool => tools.includes(tool))) return null;
@@ -55,6 +76,17 @@ function scoreCandidate(node, {query, querySubjects, toolQuery, required}) {
   if (matchesWork(normalize(node.work), query, hints)) add(10, '正在处理相关事项');
   if (node.accepted > 0 && node.successes?.some(subject => matchesWork(normalize(subject), query, hints))) {
     add(10 + Math.min(4, node.accepted), '有相关验收案例');
+  }
+  const emergent = extractEmergentExpert(node);
+  if (emergent) {
+    const matchedTool = matchesTags(emergent.toolTerms, toolQuery);
+    const matchedMem = matchesTags(emergent.memoryTerms) || emergent.memoryTerms.some(term => matchesWork(term, query, hints));
+    if (emergent.isExpert && (score > 0 || matchedTool || matchedMem)) {
+      const bonus = 65 + Math.min(15, emergent.authoredToolsCount * 5) + Math.min(15, emergent.milestonesCount * 5);
+      add(bonus, '会话层涌现专家(已验证记忆+自编工具+里程碑)');
+    } else if (!emergent.isExpert && (matchedTool || matchedMem)) {
+      add(12, '会话层积累经验匹配');
+    }
   }
   if (!score) return null;
   if (node.online) add(10, '在线');

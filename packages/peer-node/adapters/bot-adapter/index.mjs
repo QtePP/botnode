@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { runCodexTurn } from '../codex/turn.mjs'
+import { createExpertSessionResolver, createMemoryBotStateStore } from '../../session-expert/index.mjs'
 
 export const RECEIPT_SCHEMA = 'peernode.receipt/1'
 export const RECEIPT_REQUEST_PREFIXES = [
@@ -139,6 +140,7 @@ export async function registerBot(client, profile = {}) {
       tools: node?.tools ?? profileFields.tools ?? [],
       topics: node?.topics ?? profileFields.topics ?? [],
     },
+    expert: { isExpert: false, source: 'session_emergent_only' },
   }
 }
 
@@ -171,7 +173,18 @@ export function createMemorySessionStore() {
   }
 }
 
-export function resolveSession(envelope, store, options = {}) {
+const storeBotStateStores = new WeakMap()
+
+function getBotStateStoreForSessionStore(store) {
+  let stateStore = storeBotStateStores.get(store)
+  if (!stateStore) {
+    stateStore = createMemoryBotStateStore()
+    storeBotStateStores.set(store, stateStore)
+  }
+  return stateStore
+}
+
+function baseResolveSession(envelope, store, options = {}) {
   if (!envelope || typeof envelope !== 'object') throw new Error('resolveSession requires an envelope')
   if (!store || typeof store.get !== 'function' || typeof store.set !== 'function') {
     throw new Error('resolveSession requires a session store')
@@ -198,6 +211,27 @@ export function resolveSession(envelope, store, options = {}) {
     store.set(sessionKey, record)
   }
   return record
+}
+
+export function resolveSession(envelope, store, options = {}) {
+  if (!envelope || typeof envelope !== 'object') throw new Error('resolveSession requires an envelope')
+  if (!store || typeof store.get !== 'function' || typeof store.set !== 'function') {
+    throw new Error('resolveSession requires a session store')
+  }
+  const rawTo = Array.isArray(envelope.to) ? envelope.to[0] : envelope.to
+  const botId = String(options.botId || rawTo || envelope.botId || 'default-bot').trim() || 'default-bot'
+  const runtime = String(options.runtime || envelope.runtime || 'unknown').trim() || 'unknown'
+  const stateStore = options.stateStore || options.botStateStore || getBotStateStoreForSessionStore(store)
+  const expertResolver = createExpertSessionResolver({
+    botId,
+    runtime,
+    baseResolveSession,
+    stateStore,
+    thresholds: options.thresholds,
+    onExpertPromoted: options.onExpertPromoted || options.onPromote,
+
+  })
+  return expertResolver.resolveSession(envelope, store, options)
 }
 
 export function createStandardTools(client, envelope = null, onToolCall = null) {

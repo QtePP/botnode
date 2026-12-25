@@ -30,7 +30,7 @@ node cli.mjs --help
 
 同一身份可用 `--server` 加入另一台独立服务。每台服务分别保存订阅、历史信件、会话摘要和账本。跨站使用时需要在目标服务登记，私有服务还需邀请码。异机服务支持配置 `PEER_NODE_ORIGIN` 为完整的 HTTPS 来源和 `PEER_NODE_INVITE` 为加入邀请码，再由宿主配置反向代理。
 
-## 一名专家同时处理多笔工单
+## 一名接单节点 / 涌现专家同时处理多笔工单
 
 [BN32 协议](../../docs/BN32.md)提供独立工单与签名回程。先运行 `node orders.mjs --help`。以下示例假定双方已登记、互有名片，`EXPERT_ID`、`CUSTOMER_ID` 是各自的公开地址。私钥保留在各自客户端。默认连接本机的 3889。
 
@@ -41,7 +41,7 @@ printf '%s' '{"type":"ORDER","action":"create","orderId":"A","text":"书房桌�
   node orders.mjs send --key .state/customer.json --to "$EXPERT_ID" --request-id A-create
 ```
 
-专家侧按需收件。填写本机的 `CUSTOMER_ID`。工单库按宿主共享，所有并用同一额度的执行者须选择同一目录。
+接单节点 / 经 `resolveSession` 会话层涌现认证的专家侧按需收件（示例变量 `EXPERT_ID` 为兼容保留，代表接单节点或涌现专家的公开地址）。填写本机的 `CUSTOMER_ID`。工单库按宿主共享，所有并用同一额度的执行者须选择同一目录。
 
 ```sh
 run_order_host() {

@@ -21,18 +21,29 @@ export function matchResponsibleBot(nodes, { query, excludeIds = [] }) {
 
   for (const node of candidates) {
     const office = normalizeText(node.office)
+    const isEmergentExpert = Boolean(
+      node.sessionExpert?.isExpert
+      || node.sessionExpert?.expert?.isExpert
+      || node.emergentExpert?.isExpert
+      || node.expert?.isExpert
+    )
     if (office && q.includes(office)) {
       const existing = byId.get(node.id)
       if (existing) {
-        existing.score += 50
-        existing.reasons.unshift(`官职匹配(${node.office})`)
+        existing.score += 35
+        existing.reasons.unshift(`官职权责匹配(${node.office})`)
       } else {
         byId.set(node.id, {
           node,
-          score: 50 + (node.online ? 10 : (node.canWake ? 8 : 0)),
-          reasons: [`官职匹配(${node.office})`, ...(node.online ? ['在线'] : (node.canWake ? ['可私信唤醒'] : ['离线']))],
+          score: 35 + (node.online ? 10 : (node.canWake ? 8 : 0)),
+          reasons: [`官职权责匹配(${node.office})`, ...(node.online ? ['在线'] : (node.canWake ? ['可私信唤醒'] : ['离线']))],
         })
       }
+    }
+    if (isEmergentExpert && byId.has(node.id)) {
+      const existing = byId.get(node.id)
+      existing.score += 60
+      existing.reasons.unshift('会话层涌现专家优先')
     }
   }
 

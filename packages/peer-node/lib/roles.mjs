@@ -71,7 +71,7 @@ export function adopt(db, node, id, at) {
   const compatibility = fit(role, profile)
   remember(db, node, role.author, 'case', at, null, id)
   if (profile.roleId !== id) {
-    // Learning a method does not grant access, tools, or the author's expertise.
+    // Learning a method or receiving A2A toolDefs summaries (peernode.a2a.teach/1) does not grant host execution access, tools, or the author's expertise.
     profile.roleId = id
     db.prepare('UPDATE nodes SET profile=? WHERE id=?').run(JSON.stringify(profile), node)
     record(db, at, node, 'adopt', { id, title: role.title, version: role.version })
