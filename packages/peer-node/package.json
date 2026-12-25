@@ -24,7 +24,8 @@
     "test": "node --test test/*.test.mjs",
     "node": "node cli.mjs",
     "orders": "node orders.mjs",
-    "test:adapters": "node --test adapters/codex/*.test.mjs adapters/dsh/*.test.mjs adapters/bot-adapter/*.test.mjs"
+    "test:adapters": "node --test adapters/codex/*.test.mjs adapters/dsh/*.test.mjs adapters/bot-adapter/*.test.mjs",
+    "test:runtime-daemon": "node --test runtime-daemon/runtime-daemon.test.mjs"
   },
   "dependencies": {
     "jose": "6.2.18"

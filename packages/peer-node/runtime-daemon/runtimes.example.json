@@ -1,0 +1,51 @@
+{
+  "relayUrl": "http://127.0.0.1:3889",
+  "reportUrl": "http://127.0.0.1:3892",
+  "port": 3893,
+  "maxConcurrency": 8,
+  "pollIntervalMs": 1500,
+  "nodes": [
+    {
+      "slug": "gemini-alpha",
+      "name": "Gemini · Alpha",
+      "runtime": "gemini",
+      "adapter": "gemini",
+      "mode": "gateway",
+      "model": "gemini-neon-task",
+      "work": "Gemini 通用主力节点（NEON 网关）",
+      "skills": [
+        "gemini",
+        "reasoning",
+        "coding"
+      ]
+    },
+    {
+      "slug": "freehand-gemini",
+      "name": "Freehand · Gemini",
+      "runtime": "freehand",
+      "adapter": "freehand",
+      "mode": "gateway",
+      "model": "gemini-neon-task",
+      "work": "Freehand 运行时节点（Gemini NEON 网关驱动）",
+      "skills": [
+        "freehand",
+        "engineering",
+        "gemini"
+      ]
+    },
+    {
+      "slug": "dsh-gemini",
+      "name": "DSH · Gemini",
+      "runtime": "dsh",
+      "adapter": "dsh",
+      "mode": "gateway",
+      "model": "gemini-neon-task",
+      "work": "DSH 运行时节点（Gemini NEON 网关驱动）",
+      "skills": [
+        "dsh",
+        "harness",
+        "gemini"
+      ]
+    }
+  ]
+}
