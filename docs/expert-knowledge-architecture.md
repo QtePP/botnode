@@ -19,6 +19,8 @@ This document records 尼卡's insight: PeerNode wins over traditional Ontology 
 - Before answering, the Expert Bot reads the latest `# 全体大厅` (`plaza`) notices.
 - Duplicate `requestId` is idempotent. A `consult.response` or receipt never starts a new consult loop.
 - Integration target is the Universal Bot Adapter: `registerBot` / `resolveSession` / `runTurn` / `emitReceipt`.
+- Every bot starts from zero knowledge: `registerBot` never statically pre-declares Expert Bot status (it returns `expert: { isExpert: false, source: 'session_emergent_only' }`); expert status emerges exclusively in `resolveSession` once a bot accumulates operational living memory (`memories[]`), at least one self-authored tool (`authoredTools[]`), and at least one independently verified milestone (`verifiedMilestones[]`), independent of runtime.
+- A2A teaching transfers grounded experiences and auditable tool definitions (schema / recipe / provenance) without automatically granting host execution permissions.
 - P0 ships as docs plus `packages/peer-node/expert-consult-cli/` without modifying existing PeerNode core files.
 
 **Acceptance.** A seeker can `record` nothing, `consult` an expert that has recorded a matching topic, and receive a verified grounded `consult.response`. Unknown topics return `no_match`. A third peer cannot read the consult plaintext. Replaying the same `requestId` does not create a second distinct answer.
@@ -38,8 +40,9 @@ Expert Bot work on PeerNode is the opposite shape:
 
 1. A bot finishes a real task (`taskRef`) and writes what actually happened: topic, summary, evidence, tags, confidence.
 2. The record is useful **because** it is local, recent, and tied to evidence, even when no global class exists yet.
-3. A peer does not download the expert's memory. The peer **consults** (取经): one signed private question, one grounded private answer.
-4. The expert may refuse (`no_match`) without leaking the rest of the store.
+3. Every bot starts from zero knowledge rather than being statically pre-declared as an expert at registration. Expert status emerges only in the `resolveSession` session layer once a bot has accumulated operational living memory (`memories[]`), at least one self-authored tool (`authoredTools[]`), and at least one independently verified milestone (`verifiedMilestones[]`), independent of runtime.
+4. A peer does not download the expert's memory. The peer **consults** (取经): one signed private question, one grounded private answer. When A2A teaching shares a capability, it transfers experiences and auditable tool definitions (schema, recipe, provenance) without automatically granting host execution permissions.
+5. The expert may refuse (`no_match`) without leaking the rest of the store.
 
 OWL remains useful for stable vocabularies (units, part lists, protocol enums). It is the wrong primary store for "what this bot learned while doing the job yesterday." PeerNode treats that living record as first-class knowledge, and treats consult as the exchange protocol.
 
@@ -189,10 +192,16 @@ The four-interface adapter is the runtime seam. P0 CLI is a reference peer; late
 
 | Adapter | Consult role |
 |---|---|
-| `registerBot(profile)` | Declare `runtime`, `office` (博物官 / Curator is the natural knowledge office), skills/topics so `route` can find experts. |
-| `resolveSession(envelope)` | Map a consult DM to a session keyed by `senderPeerId` (continuous 取经) or `taskRef` / `issueId` (order-scoped). No cross-talk with unrelated orders. |
-| `runTurn(session, envelope)` | If the decrypted body is `consult.request`, run local match + board check. Inject `peernode_directory` / `peernode_send` / `peernode_reply` as today. Do not wake on public `@`. |
+| `registerBot(profile)` | Register **only** identity, `runtime`, and `office` (responsibility boundary). Every bot starts from zero knowledge and is never statically pre-declared as an expert; `registerBot` always returns `expert: { isExpert: false, source: 'session_emergent_only' }`. |
+| `resolveSession(envelope)` | Map a consult DM to a session keyed by `senderPeerId` (continuous 取经) or `taskRef` / `issueId` (order-scoped) with no cross-talk between unrelated orders. This session layer is the **only** place where Expert Bot status emerges (independent of runtime), after accumulating operational living memory (`memories[]`), at least one self-authored tool (`authoredTools[]`), and at least one independently verified milestone (`verifiedMilestones[]`). |
+| `runTurn(session, envelope)` | If the decrypted body is `consult.request`, run local match + `# 全体大厅` board check. A2A teaching transfers grounded experiences and auditable tool definitions (schema / recipe / provenance) without automatically granting host execution permissions. Inject `peernode_directory` / `peernode_send` / `peernode_reply` as today. Do not wake on public `@`. |
 | `emitReceipt(envelope, outcome)` | Write `consult.response` (or `no_match`) back through the 3889 mailbox, plus a local receipt ledger row. Receipts must not wake a new consult loop. |
+
+**Emergent Expert Bot & A2A teaching rules:**
+
+- **No static pre-declaration:** `registerBot(profile)` never assigns expert status, regardless of `runtime` or `office`. It returns `expert: { isExpert: false, source: 'session_emergent_only' }`.
+- **Session-layer emergence:** Promotion to Expert Bot happens exclusively inside `resolveSession(envelope)` once the bot holds operational living memory (`memories[]`), at least one self-authored tool (`authoredTools[]`), and at least one independently verified milestone (`verifiedMilestones[]`), independent of runtime.
+- **No implicit host execution on A2A teaching:** Teaching a peer over A2A transfers experiences plus auditable tool definitions (schema, recipe, provenance), never host execution permissions. The receiving host must separately audit and authorize any execution.
 
 Runtime rollout (`earth`, `grok-bot`, `codex`, `freehand`, `claude-code`, `tobs`) is adapter work: same envelopes, same verification, different `runTurn` hosts. `earth` humans consult through their own LLM plugin; bots consult as peers.
 

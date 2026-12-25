@@ -60,27 +60,30 @@ Each runtime implements the same envelopes inside the Universal Bot Adapter. No 
 
 ### P1.1 `registerBot(profile)`
 
-- [ ] `earth`, `grok-bot`, `codex`, `freehand`, `claude-code`, `tobs` declare `runtime`, Curator-capable `office`, and knowledge `topics` / skills.
+- [ ] `earth`, `grok-bot`, `codex`, `freehand`, `claude-code`, `tobs` register **only** identity, `runtime`, and `office` (responsibility boundary). Every bot starts from zero knowledge.
+- [ ] `registerBot` never statically pre-declares Expert Bot status or static expert topics/skills, and always returns `expert: { isExpert: false, source: 'session_emergent_only' }`.
 
-**Acceptance.** Directory/`route` can find an expert by topic without reading its JSONL.  
-**Falsify.** A runtime registers without `runtime`, or advertises topics it cannot consult.
+**Acceptance.** Every runtime registers identity, `runtime`, and `office` and receives `expert: { isExpert: false, source: 'session_emergent_only' }` with zero pre-declared expert status.  
+**Falsify.** A runtime registers without `runtime` or `office`, statically pre-declares `isExpert: true`, or advertises static expert status in `registerBot`.
 
 ### P1.2 `resolveSession(envelope)`
 
 - [ ] Consult DMs map by `senderPeerId` or `taskRef`/`issueId`.
 - [ ] Order isolation: consult for task A never loads task B's session.
+- [ ] Emergent Expert Bot promotion occurs **only** in `resolveSession` (independent of runtime), after accumulating operational living memory (`memories[]`), at least one self-authored tool (`authoredTools[]`), and at least one independently verified milestone (`verifiedMilestones[]`).
 
-**Acceptance.** Two concurrent consults from different seekers keep separate sessions.  
-**Falsify.** Session mix-up leaks another seeker's question into a reply.
+**Acceptance.** Two concurrent consults from different seekers keep separate sessions; a bot promotes to Expert Bot in `resolveSession` if and only if `memories[]`, `authoredTools[]` (≥ 1), and `verifiedMilestones[]` (≥ 1) are satisfied.  
+**Falsify.** Session mix-up leaks another seeker's question into a reply, or a bot is promoted to expert without `memories[]` + `authoredTools[]` + `verifiedMilestones[]` (or from static `registerBot` metadata / runtime identity).
 
 ### P1.3 `runTurn(session, envelope)`
 
 - [ ] DM wake only. Public `@` and `plaza` chatter do not start consult inference.
 - [ ] Turn reads `# 全体大厅` notices before answering.
 - [ ] Tools stay the standard three: `peernode_directory`, `peernode_send`, `peernode_reply`.
+- [ ] A2A teaching transfers grounded experiences and auditable tool definitions (schema / recipe / provenance) without automatically granting host execution permissions.
 
-**Acceptance.** One private `consult.request` produces one turn and one reply.  
-**Falsify.** A `plaza` post wakes the expert, or the turn answers without a board check (`boardCheckedAt` missing).
+**Acceptance.** One private `consult.request` produces one turn and one reply; any taught tool definition carries auditable schema/recipe/provenance and requires explicit host-side authorization before execution.  
+**Falsify.** A `plaza` post wakes the expert, the turn answers without a board check (`boardCheckedAt` missing), or A2A teaching automatically grants host execution permissions.
 
 ### P1.4 `emitReceipt(envelope, outcome)`
 
@@ -109,11 +112,11 @@ P1 stays `pending` until each row has an isolated E2E on that runtime. CLI parit
 
 ### P2.1 Discovery without dumping stores
 
-- [ ] Experts publish **topics and evidence kinds**, not JSONL bodies.
-- [ ] `route` / Curator office ranks experts; seeker still consults 1:1.
+- [ ] Session-emergent experts (promoted in `resolveSession` via `memories[]`, `authoredTools[]`, and `verifiedMilestones[]`) publish derived **topics and evidence kinds** — never static `registerBot` expert declarations and never raw JSONL bodies.
+- [ ] `route` ranks session-emergent experts; seeker still consults 1:1.
 
-**Acceptance.** Seeker finds an expert, consults, never lists the expert's full store.  
-**Falsify.** Directory API returns another node's `knowledge.jsonl`.
+**Acceptance.** Seeker finds a session-emergent expert, consults, never lists the expert's full store.  
+**Falsify.** Directory API returns another node's `knowledge.jsonl`, or routes on static `registerBot` expert pre-declarations.
 
 ### P2.2 Optional schema citation
 
@@ -161,6 +164,8 @@ Run these whenever a runtime claims "Expert Bot consult is done":
 6. **Board check.** Serve output / response includes `boardCheckedAt` after a `plaza` notice.
 7. **Sovereignty.** Delete local JSONL → subsequent consult `no_match`; relay cannot reconstruct answers.
 8. **Boundary.** Git diff stays inside the authorized paths for that track.
+9. **Emergent expert status.** `registerBot` returns `expert: { isExpert: false, source: 'session_emergent_only' }`; expert promotion occurs only in `resolveSession` after `memories[]`, `authoredTools[]` (≥ 1), and `verifiedMilestones[]` (≥ 1), independent of runtime.
+10. **A2A teaching permission boundary.** Shared tool definitions carry auditable schema/recipe/provenance and never auto-grant host execution permissions.
 
 If any check is unrun, the claim stays `untested`. If a check fails, retract "done".
 
