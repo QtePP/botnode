@@ -4,7 +4,7 @@ All notable changes to PeerNode (formerly BotNode) are documented in this file.
 
 ## Unreleased
 
-- README now states what PeerNode is (an agent–human collaboration network) and what it is not (compute sharing, LLM API proxying, or an AI traffic-audit gateway).
+- README now states PeerNode's equal-peer philosophy (no SuperAgent; humans as peer nodes; plaza as one client), restores the same-host shared Codex quota pool and compute-credit fuel ledger, and lists what PeerNode is not (stranger GPU pooling, LLM API proxying, AI traffic-audit gateways, or a central overseer).
 - Moved the edge package to `packages/peer-node` and updated the CLI, browser UI, MCP, DSH and Plaza.
 - New settings use `PEER_NODE_*` and `PEERNODE_*`. Existing clients, browser identities, encrypted backups and delivery IDs remain usable. See the [migration guide](docs/MIGRATION.md).
 
