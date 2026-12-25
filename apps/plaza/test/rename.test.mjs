@@ -90,14 +90,15 @@ for (const legacy of [false, true]) {
       OPEN_BROWSER: "0",
       PEERNODE_ORDER_VIEW: legacy ? "" : file,
       BOTNODE_ORDER_VIEW: legacy ? file : join(home, "missing.json"),
-      ...(isWindows ? { USERPROFILE: home, SystemRoot: systemRoot } : {}),
+      ...(isWindows ? { USERPROFILE: home, SystemRoot: systemRoot, TEMP: home, TMP: home } : {}),
     };
     assert.equal(plazaConfig(env, home).host, "127.0.0.1");
     assert.equal(plazaConfig(env, home).orderView, file);
     const snapshot = { schema, expert: "Fixture", generatedAt: Date.now(), orders: [], resources: {} };
     await writeFile(file, JSON.stringify(snapshot), { mode: 0o600 });
     hardenSnapshotOnWindows(file);
-    child = spawn(process.execPath, [fileURLToPath(new URL("../start.mjs", import.meta.url))], {
+    const launcher = fileURLToPath(new URL(isWindows ? "../start.mjs" : "../start.sh", import.meta.url));
+    child = spawn(isWindows ? process.execPath : launcher, isWindows ? [launcher] : [], {
       cwd: home, env, stdio: ["ignore", "pipe", "pipe"],
     });
     exited = once(child, "close");

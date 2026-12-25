@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { connect } from '../web/client.js'
 import { createIdentity } from '../web/identity.js'
+import { hardenWindowsAcl, verifyWindowsAcl } from '../lib/fs-security.mjs'
 import { createRelay } from '../lib/http.mjs'
 import { readPool } from '../lib/pool.mjs'
 
@@ -430,7 +431,13 @@ test('opt-in MCP apprentice uses independently earned credits once and stays off
   assert.equal(earned.wallet.balance, 22)
   assert.equal(earned.standing[0].wins, 1)
   const dir = env.PEER_NODE_CHILD_DIR
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
+    await exec(icacls, [dir, '/grant', '*S-1-1-0:(OI)(CI)R'], { windowsHide: true })
+    await tool('node_apprentice', profile, true)
+    await exec(icacls, [dir, '/remove:g', '*S-1-1-0'], { windowsHide: true })
+    await hardenWindowsAcl(dir, { isDir: true })
+  } else {
     await chmod(dir, 0o755)
     await tool('node_apprentice', profile, true)
     await chmod(dir, 0o700)
@@ -458,7 +465,10 @@ test('opt-in MCP apprentice uses independently earned credits once and stays off
   assert.equal(after.ledger.filter(item => item.kind === 'child_fund').length, 1)
   assert.deepEqual((await readdir(dir)).filter(name => name.endsWith('.json')), [child.id + '.json'])
   const file = join(dir, child.id + '.json')
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    await verifyWindowsAcl(dir)
+    await verifyWindowsAcl(file)
+  } else {
     assert.equal((await stat(dir)).mode & 0o777, 0o700)
     assert.equal((await stat(file)).mode & 0o777, 0o600)
   }
@@ -618,7 +628,11 @@ test('adapter refuses missing, symlinked and overexposed keys without printing f
     })
   }
   await reject('')
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
+    await exec(icacls, [key, '/grant', '*S-1-1-0:R'], { windowsHide: true })
+    await reject(key)
+  } else {
     await symlink(key, key + '.symlink')
     await reject(key + '.symlink')
     await chmod(key, 0o644)

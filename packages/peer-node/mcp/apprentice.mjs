@@ -39,7 +39,7 @@ async function journal(directory) {
   if (createdDir && isWindows) await hardenWindowsAcl(directory, { isDir: true })
   const entry = await lstat(directory)
   if (!entry.isDirectory() || !ownerOnly(entry)) throw new EnrollmentError('实习节点目录必须仅限本人访问。')
-  if (isWindows) await verifyWindowsAcl(directory, entry)
+  if (isWindows) await verifyWindowsAcl(directory)
   const file = join(directory, '.requests.sqlite')
   let before = assertNotSymlinkSync(file, { allowMissing: true })
   let createdFile = false
@@ -67,7 +67,7 @@ async function journal(directory) {
     if (!info.isFile() || !ownerOnly(info) || info.nlink !== 1) throw new EnrollmentError('创建记录权限不正确。')
     if (isWindows) {
       if (createdFile) await hardenWindowsAcl(file)
-      await verifyWindowsAcl(file, createdFile ? await handle.stat() : info)
+      await verifyWindowsAcl(file)
     }
   } finally {
     await handle.close()
@@ -97,12 +97,12 @@ async function prepareKey(db, directory, request, spec) {
     const handle = await open(file, 'wx', 0o600)
     let saved = false
     try {
-      await handle.writeFile(JSON.stringify(key))
-      await handle.sync()
       if (isWindows) {
         await hardenWindowsAcl(file)
         await verifyWindowsAcl(file)
       }
+      await handle.writeFile(JSON.stringify(key))
+      await handle.sync()
       // Two hosts using the same store may race. Only the winning key can
       // reach the issuer and claim a budget reservation.
       saved = Boolean(db.prepare('INSERT OR IGNORE INTO requests(request,spec,child) VALUES (?,?,?)')
@@ -116,7 +116,6 @@ async function prepareKey(db, directory, request, spec) {
   if (row.spec !== spec) throw new EnrollmentError('该创建编号已用于其他资料。')
   if (!/^n_[a-zA-Z0-9_-]{43}$/.test(row.child)) throw new EnrollmentError('实习节点登记记录无效。')
   const childFile = join(directory, row.child + '.json')
-  if (isWindows) await verifyWindowsAcl(childFile)
   const identity = await loadIdentity(childFile)
   if (identity.id !== row.child) throw new EnrollmentError('实习节点身份与记录不符。')
   return identity

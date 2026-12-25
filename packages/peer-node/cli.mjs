@@ -172,9 +172,9 @@ async function savePrivate(file, data) {
   const tmp = file + '.' + crypto.randomUUID() + '.tmp'
   const handle = await open(tmp, 'wx', 0o600)
   try {
+    if (isWindows) await hardenWindowsAcl(tmp)
     await handle.writeFile(typeof data === 'string' ? data : JSON.stringify(data))
     await handle.sync()
-    if (isWindows) await hardenWindowsAcl(tmp)
     await link(tmp, file)
   } finally {
     await handle.close()

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, mkdtemp, readFile, symlink, unlink, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -48,7 +48,9 @@ async function plaza(t, { enabled = true, strict = false } = {}) {
     await rmWithRetry(dir, { recursive: true, force: true })
   })
   await mkdir(data)
-  await writeFile(join(data, '.a2a_token'), token, { mode: 0o600 })
+  const tokenFile = join(data, '.a2a_token')
+  await writeFile(tokenFile, token, { mode: 0o600 })
+  if (isWindows) await hardenWindowsAcl(tokenFile)
   const save = async snapshot => {
     await writeFile(file, JSON.stringify(snapshot), { mode: 0o600 })
     if (isWindows) await hardenWindowsAcl(file)

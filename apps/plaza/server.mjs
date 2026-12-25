@@ -7,34 +7,31 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { plazaConfig } from "./config.mjs";
-import { localOrderRequest, serveOrders } from "./order-view.mjs";
+import { getWindowsUserSidSync, verifyWindowsAclSync, localOrderRequest, serveOrders } from "./order-view.mjs";
 
 const isWindows = process.platform === "win32";
 const SYSTEM32 = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
-const WHOAMI_EXE = path.join(SYSTEM32, "whoami.exe");
 const ICACLS_EXE = path.join(SYSTEM32, "icacls.exe");
 const RETRYABLE_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
-let cachedWinSid = null;
-
-function getWindowsUserSidSync() {
-  if (cachedWinSid) return cachedWinSid;
-  const stdout = execFileSync(WHOAMI_EXE, ["/user", "/fo", "csv", "/nh"], {
-    encoding: "utf8",
-    shell: false,
-    windowsHide: true,
-  });
-  const line = String(stdout ?? "").trim().split(/\r?\n/)[0]?.trim() ?? "";
-  const match = line.match(/^"[^"]+","(S-1-\d+(?:-\d+)+)"$/);
-  if (!match) throw new Error("Unable to resolve current Windows SID");
-  cachedWinSid = match[1].trim();
-  return cachedWinSid;
+function readSecretFileSync(filePath) {
+  let lst;
+  try { lst = fs.lstatSync(filePath); }
+  catch (err) { if (err.code === "ENOENT") return null; throw err; }
+  if (!lst.isFile()) throw new Error("expected a regular secret file");
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fd = fs.openSync(filePath, O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0));
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.dev !== lst.dev || st.ino !== lst.ino) throw new Error("secret file changed");
+    if (isWindows) verifyWindowsAclSync(filePath);
+    else if (st.uid !== process.geteuid() || (st.mode & 0o077)) throw new Error("unsafe secret file permissions");
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function hardenSecretFileSync(filePath) {
-  if (!isWindows) {
-    fs.chmodSync(filePath, 0o600);
-    return;
-  }
   const sid = getWindowsUserSidSync();
   const resolved = path.resolve(filePath);
   execFileSync(ICACLS_EXE, [resolved, "/inheritance:r", "/grant:r", `*${sid}:F`], {
@@ -126,13 +123,11 @@ let DATA_KEY = null;
 const KEY_FILE = path.join(DATA_DIR, ".plaza_key");
 function loadDataKey() {
   ensureDataDir();
-  if (fs.existsSync(KEY_FILE)) {
-    const key = Buffer.from(fs.readFileSync(KEY_FILE, "utf8").trim(), "hex");
-    if (key.length === 32) {
-      hardenSecretFileSync(KEY_FILE);
-      DATA_KEY = key;
-      return;
-    }
+  const existing = readSecretFileSync(KEY_FILE);
+  if (existing !== null) {
+    if (!/^[0-9a-f]{64}$/i.test(existing.trim())) throw new Error("invalid existing Plaza data key");
+    DATA_KEY = Buffer.from(existing.trim(), "hex");
+    return;
   }
   DATA_KEY = crypto.randomBytes(32);
   atomicWrite(KEY_FILE, DATA_KEY.toString("hex") + "\n", { secret: true });
@@ -320,10 +315,16 @@ let state;
 let saveTimer = null;
 function ensureDataDir() { fs.mkdirSync(DATA_DIR, { recursive: true }); }
 function atomicWrite(file, content, { secret = false } = {}) {
-  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
-  fs.writeFileSync(tmp, content, secret ? { mode: 0o600 } : undefined);
+  const tmp = `${file}.tmp-${crypto.randomUUID()}`;
+  const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
+  const fd = fs.openSync(tmp, O_WRONLY | O_CREAT | O_EXCL | (O_NOFOLLOW ?? 0), secret ? 0o600 : 0o666);
   try {
-    if (secret) hardenSecretFileSync(tmp);
+    try {
+      if (secret && isWindows) hardenSecretFileSync(tmp);
+      fs.writeFileSync(fd, content);
+    } finally {
+      fs.closeSync(fd);
+    }
     if (!isWindows) {
       fs.renameSync(tmp, file);
       return;
@@ -362,13 +363,11 @@ function logEvent(type, payload) {
 let TOKEN = "";
 function loadToken() {
   ensureDataDir();
-  if (fs.existsSync(TOKEN_FILE)) {
-    const token = fs.readFileSync(TOKEN_FILE, "utf8").trim();
-    if (token) {
-      hardenSecretFileSync(TOKEN_FILE);
-      TOKEN = token;
-      return;
-    }
+  const existing = readSecretFileSync(TOKEN_FILE);
+  if (existing !== null) {
+    if (!existing.trim()) throw new Error("empty existing Plaza token");
+    TOKEN = existing.trim();
+    return;
   }
   TOKEN = "plaza_" + crypto.randomBytes(18).toString("hex");
   atomicWrite(TOKEN_FILE, TOKEN + "\n", { secret: true });
@@ -2187,7 +2186,7 @@ const fresh = loadState();
 server.on("error", (e) => {
   if (e.code === "EADDRINUSE") {
     const hint = isWindows
-      ? "cmd: set PORT=3890 && start.cmd  或 PowerShell: $env:PORT=3890; .\\start.cmd"
+      ? "cmd: set \"PORT=3890\" && start.cmd  或 PowerShell: $env:PORT=3890; .\\start.cmd"
       : "PORT=3890 ./start.sh";
     console.error(`端口 ${PORT} 已被占用。可改用：${hint}`);
     process.exit(1);
@@ -2199,7 +2198,10 @@ server.listen(PORT, HOST, () => {
   console.log(`PeerNode 通信广场已启动: http://127.0.0.1:${port}  (监听 ${address}:${port})`);
   console.log(`${fresh ? "首次启动：已写入预置节点与频道。" : "已加载已有数据。"} 数据目录: ${DATA_DIR}`);
 });
+let shuttingDown = false;
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   try { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } saveNow(); } catch {}
   for (const r of sseClients) { try { r.end(); } catch {} }
   server.close(() => process.exit(0));

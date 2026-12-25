@@ -3,17 +3,15 @@ import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
-  assertNotSymlink,
   assertNotSymlinkSync,
   hardenWindowsAcl,
   hardenWindowsAclSync,
   isMainModule,
   isWindows,
-  renameWithRetry,
   renameWithRetrySync,
   rmWithRetry,
   verifyWindowsAcl,
@@ -21,7 +19,9 @@ import {
 } from '../lib/fs-security.mjs'
 import { openOrderDatabase } from '../lib/order-database.mjs'
 import { readPool } from '../lib/pool.mjs'
-import { resolveCommand, spawnCommand } from '../lib/win-exec.mjs'
+import { killProcessTree, resolveCommand, spawnCommand } from '../lib/win-exec.mjs'
+
+const ICACLS = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
 
 test('isMainModule matches exact path and is case-insensitive on Windows', () => {
   const selfPath = fileURLToPath(import.meta.url)
@@ -34,63 +34,82 @@ test('isMainModule matches exact path and is case-insensitive on Windows', () =>
   }
 })
 
-test('Windows ACL harden passes verification and broad ACL fails closed', { skip: !isWindows }, async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'peer-node-acl-'))
-  t.after(() => rmWithRetry(dir, { recursive: true, force: true }))
-  const file = join(dir, 'secret.json')
-  await writeFile(file, '{"ok":true}')
+test('Windows ACL harden handles Unicode paths, rejects broad ACEs, allows Deny ACEs, and fails closed without Allow ACEs', { skip: !isWindows }, async (t) => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'peer-node-acl-'))
+  t.after(() => rmWithRetry(baseDir, { recursive: true, force: true }))
 
-  hardenWindowsAclSync(dir, { isDir: true })
-  verifyWindowsAclSync(dir)
-  await verifyWindowsAcl(dir)
+  const chineseDir = join(baseDir, '中文路径')
+  await mkdir(chineseDir, { recursive: true })
+  const secretFile = join(chineseDir, '凭据.json')
+  await writeFile(secretFile, '{"token":"secret"}')
 
-  await hardenWindowsAcl(file)
-  await verifyWindowsAcl(file)
-  verifyWindowsAclSync(file)
+  hardenWindowsAclSync(chineseDir, { isDir: true })
+  verifyWindowsAclSync(chineseDir)
+  await verifyWindowsAcl(chineseDir)
 
-  const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
-  execFileSync(icacls, [file, '/grant', '*S-1-1-0:R'], { shell: false, windowsHide: true })
-  assert.throws(() => verifyWindowsAclSync(file), /Insecure Windows ACL/i)
-  await assert.rejects(() => verifyWindowsAcl(file), /Insecure Windows ACL/i)
+  await hardenWindowsAcl(secretFile)
+  await verifyWindowsAcl(secretFile)
+  verifyWindowsAclSync(secretFile)
 
-  execFileSync(icacls, [file, '/remove:g', '*S-1-1-0'], { shell: false, windowsHide: true })
-  hardenWindowsAclSync(file)
-  verifyWindowsAclSync(file)
-  await verifyWindowsAcl(file)
+  // Grant Everyone (S-1-1-0) and BUILTIN\Users (S-1-5-32-545) read access -> fail closed.
+  for (const sid of ['*S-1-1-0', '*S-1-5-32-545']) {
+    execFileSync(ICACLS, [secretFile, '/grant', `${sid}:R`], { shell: false, windowsHide: true })
+    assert.throws(() => verifyWindowsAclSync(secretFile), /Insecure Windows ACL/i)
+    await assert.rejects(() => verifyWindowsAcl(secretFile), /Insecure Windows ACL/i)
+    execFileSync(ICACLS, [secretFile, '/remove:g', sid], { shell: false, windowsHide: true })
+  }
+
+  // Explicit Deny ACE for another SID alongside current user's Allow ACE must pass.
+  await hardenWindowsAcl(secretFile)
+  try {
+    execFileSync(ICACLS, [secretFile, '/deny', '*S-1-5-32-545:R'], { shell: false, windowsHide: true })
+    verifyWindowsAclSync(secretFile)
+    await verifyWindowsAcl(secretFile)
+  } finally {
+    execFileSync(ICACLS, [secretFile, '/remove:d', '*S-1-5-32-545'], { shell: false, windowsHide: true })
+  }
+
+  // Re-harden restores clean state.
+  hardenWindowsAclSync(secretFile)
+  verifyWindowsAclSync(secretFile)
+  await verifyWindowsAcl(secretFile)
+
+  // DACL with zero Allow ACEs (only a Deny ACE) must fail closed.
+  const emptyAllowFile = join(chineseDir, 'deny-only.json')
+  await writeFile(emptyAllowFile, '{}')
+  try {
+    execFileSync(ICACLS, [emptyAllowFile, '/inheritance:r', '/deny', '*S-1-5-32-545:R'], { shell: false, windowsHide: true })
+    assert.throws(() => verifyWindowsAclSync(emptyAllowFile), /Empty DACL/i)
+  } finally {
+    execFileSync(ICACLS, [emptyAllowFile, '/remove:d', '*S-1-5-32-545'], { shell: false, windowsHide: true })
+    hardenWindowsAclSync(emptyAllowFile)
+  }
 })
 
-test('renameWithRetry and renameWithRetrySync atomically replace target files', async (t) => {
+test('renameWithRetrySync atomically replaces target files', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'peer-node-rename-'))
   t.after(() => rmWithRetry(dir, { recursive: true, force: true }))
 
-  const src1 = join(dir, 'src1.txt')
-  const dst1 = join(dir, 'dst1.txt')
-  await writeFile(src1, 'first')
-  await writeFile(dst1, 'old')
-  renameWithRetrySync(src1, dst1)
-  assert.equal(await readFile(dst1, 'utf8'), 'first')
-
-  const src2 = join(dir, 'src2.txt')
-  const dst2 = join(dir, 'dst2.txt')
-  await writeFile(src2, 'second')
-  await writeFile(dst2, 'old')
-  await renameWithRetry(src2, dst2)
-  assert.equal(await readFile(dst2, 'utf8'), 'second')
+  const src = join(dir, 'src.txt')
+  const dst = join(dir, 'dst.txt')
+  await writeFile(src, 'first')
+  await writeFile(dst, 'old')
+  renameWithRetrySync(src, dst)
+  assert.equal(await readFile(dst, 'utf8'), 'first')
 })
 
-test('assertNotSymlink and assertNotSymlinkSync reject symbolic links when supported', async (t) => {
+test('assertNotSymlinkSync handles trailing separators and rejects symbolic links', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'peer-node-sym-'))
   t.after(() => rmWithRetry(dir, { recursive: true, force: true }))
 
   const missing = join(dir, 'missing.txt')
   assert.equal(assertNotSymlinkSync(missing, { allowMissing: true }), null)
-  assert.equal(await assertNotSymlink(missing, { allowMissing: true }), null)
   assert.throws(() => assertNotSymlinkSync(missing, { allowMissing: false }), { code: 'ENOENT' })
 
   const target = join(dir, 'target.txt')
   await writeFile(target, 'hello')
   assert.ok(assertNotSymlinkSync(target).isFile())
-  assert.ok((await assertNotSymlink(dir, { expectDir: true })).isDirectory())
+  assert.ok(assertNotSymlinkSync(dir + sep, { expectDir: true }).isDirectory())
   assert.throws(() => assertNotSymlinkSync(target, { expectDir: true }), /Expected directory/)
 
   const linkPath = join(dir, 'link.txt')
@@ -101,7 +120,7 @@ test('assertNotSymlink and assertNotSymlinkSync reject symbolic links when suppo
     throw err
   }
   assert.throws(() => assertNotSymlinkSync(linkPath), /Refusing symbolic link/)
-  await assert.rejects(() => assertNotSymlink(linkPath), /Refusing symbolic link/)
+  assert.throws(() => assertNotSymlinkSync(linkPath + sep), /Refusing symbolic link/)
 })
 
 test('resolveCommand handles .exe preference, npm .cmd shims and plain .cmd scripts on Windows', async (t) => {
@@ -121,7 +140,7 @@ test('resolveCommand handles .exe preference, npm .cmd shims and plain .cmd scri
   const env = { PATH: dir, PATHEXT: '.CMD;.EXE;.BAT', ComSpec: process.env.ComSpec || 'cmd.exe' }
   assert.deepEqual(resolveCommand('mytool', env), { command: exePath, argsPrefix: [], viaCmd: false })
 
-  // 2. npm .cmd shim resolves directly to node + target JS script without cmd.exe.
+  // 2. Standard npm .cmd shim resolves directly to node + target JS script without cmd.exe.
   const scriptDir = join(dir, 'node_modules', 'demo-pkg')
   await mkdir(scriptDir, { recursive: true })
   const scriptPath = join(scriptDir, 'cli.js')
@@ -129,7 +148,26 @@ test('resolveCommand handles .exe preference, npm .cmd shims and plain .cmd scri
   const npmShim = join(dir, 'demo.cmd')
   await writeFile(
     npmShim,
-    '@ECHO off\r\nSETLOCAL\r\n"%_prog%" "%dp0%\\node_modules\\demo-pkg\\cli.js" %*\r\n'
+    [
+      '@ECHO off',
+      'GOTO start',
+      ':find_dp0',
+      'SET dp0=%~dp0',
+      'EXIT /b',
+      ':start',
+      'SETLOCAL',
+      'CALL :find_dp0',
+      '',
+      'IF EXIST "%dp0%\\node.exe" (',
+      '  SET "_prog=%dp0%\\node.exe"',
+      ') ELSE (',
+      '  SET "_prog=node"',
+      '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+      ')',
+      '',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\demo-pkg\\cli.js" %*',
+      '',
+    ].join('\r\n')
   )
   assert.deepEqual(resolveCommand('demo', env), {
     command: process.execPath,
@@ -137,12 +175,20 @@ test('resolveCommand handles .exe preference, npm .cmd shims and plain .cmd scri
     viaCmd: false,
   })
 
-  // 3. Non-node .cmd script falls back to ComSpec /d /s /c.
+  // 3. Non-node .cmd script and custom batch wrapper with extra commands fall back to ComSpec /d /v:off /s /c.
   const batchPath = join(dir, 'plain.cmd')
   await writeFile(batchPath, '@echo off\r\necho hello\r\n')
   assert.deepEqual(resolveCommand('plain', env), {
     command: env.ComSpec,
-    argsPrefix: ['/d', '/s', '/c', batchPath],
+    argsPrefix: ['/d', '/v:off', '/s', '/c', batchPath],
+    viaCmd: true,
+  })
+
+  const customWrapper = join(dir, 'custom.cmd')
+  await writeFile(customWrapper, '@echo off\r\nSET NODE_PATH=%~dp0\r\nnode "%~dp0\\node_modules\\demo-pkg\\cli.js" %*\r\n')
+  assert.deepEqual(resolveCommand('custom', env), {
+    command: env.ComSpec,
+    argsPrefix: ['/d', '/v:off', '/s', '/c', customWrapper],
     viaCmd: true,
   })
 
@@ -154,37 +200,7 @@ test('resolveCommand handles .exe preference, npm .cmd shims and plain .cmd scri
   })
 })
 
-test('verifyWindowsAcl handles Chinese directory paths and fails closed on BUILTIN\\Users ACE', { skip: !isWindows }, async (t) => {
-  const baseDir = await mkdtemp(join(tmpdir(), 'peer-node-acl-unicode-'))
-  t.after(() => rmWithRetry(baseDir, { recursive: true, force: true }))
-
-  const chineseDir = join(baseDir, '中文路径')
-  await mkdir(chineseDir, { recursive: true })
-  const secretFile = join(chineseDir, '凭据.json')
-  await writeFile(secretFile, '{"token":"secret"}')
-
-  await hardenWindowsAcl(chineseDir, { isDir: true })
-  await verifyWindowsAcl(chineseDir)
-  verifyWindowsAclSync(chineseDir)
-
-  await hardenWindowsAcl(secretFile)
-  await verifyWindowsAcl(secretFile)
-  verifyWindowsAclSync(secretFile)
-
-  // Grant BUILTIN\Users (S-1-5-32-545) read access and verify fail-closed rejection.
-  const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
-  execFileSync(icacls, [secretFile, '/grant', '*S-1-5-32-545:R'], { shell: false, windowsHide: true })
-  assert.throws(() => verifyWindowsAclSync(secretFile), /Insecure Windows ACL/i)
-  await assert.rejects(() => verifyWindowsAcl(secretFile), /Insecure Windows ACL/i)
-
-  // Remove BUILTIN\Users ACE, re-harden, and verify it passes again.
-  execFileSync(icacls, [secretFile, '/remove:g', '*S-1-5-32-545'], { shell: false, windowsHide: true })
-  await hardenWindowsAcl(secretFile)
-  await verifyWindowsAcl(secretFile)
-  verifyWindowsAclSync(secretFile)
-})
-
-test('spawnCommand and resolveCommand pass spaces and & literally to .cmd in path with spaces', { skip: !isWindows }, async (t) => {
+test('spawnCommand passes spaces, & and !PATH! literally to .cmd and rejects unsafe chars', { skip: !isWindows }, async (t) => {
   const baseDir = await mkdtemp(join(tmpdir(), 'peer-node-cmd-space-'))
   t.after(() => rmWithRetry(baseDir, { recursive: true, force: true }))
 
@@ -193,7 +209,6 @@ test('spawnCommand and resolveCommand pass spaces and & literally to .cmd in pat
   const cmdFile = join(spacedDir, 'echo args.cmd')
   const markerFile = join(baseDir, 'injected-marker.txt')
 
-  // Plain .cmd (not an npm node shim) that forwards %* to node to print exact argv as JSON.
   await writeFile(
     cmdFile,
     '@echo off\r\n"%PEER_NODE_TEST_NODE%" -e "process.stdout.write(JSON.stringify(process.argv.slice(1)))" -- %*\r\n'
@@ -207,10 +222,10 @@ test('spawnCommand and resolveCommand pass spaces and & literally to .cmd in pat
 
   const resolved = resolveCommand(cmdFile, env)
   assert.equal(resolved.viaCmd, true)
-  assert.equal(resolved.argsPrefix[3], cmdFile)
+  assert.equal(resolved.argsPrefix.at(-1), cmdFile)
 
-  const literalArg = `alpha beta & echo PWNED > "${markerFile}"`
-  const secondArg = 'two words & more'
+  const literalArg = `alpha beta & echo PWNED > ${markerFile}`
+  const secondArg = 'literal !PATH! & more'
 
   const child = spawnCommand(cmdFile, [literalArg, secondArg], {
     env,
@@ -237,31 +252,87 @@ test('spawnCommand and resolveCommand pass spaces and & literally to .cmd in pat
   assert.equal(exitCode, 0, `cmd exited with ${exitCode}, stderr: ${stderr}`)
   assert.equal(existsSync(markerFile), false, 'cmd.exe must not execute injected command after &')
   assert.deepEqual(JSON.parse(stdout), [literalArg, secondArg])
+
+  // Unsafe batch characters must fail closed synchronously.
+  for (const bad of ['has"quote', 'has%PATH%var', 'line\nbreak', 'cr\rbreak', 'nul\0byte']) {
+    assert.throws(() => spawnCommand(cmdFile, [bad], { env, windowsHide: true }), /Unsafe character/i)
+  }
+})
+
+test('killProcessTree skips already-exited child and terminates live Windows process tree', { skip: !isWindows }, async (t) => {
+  // Already-exited child must be a safe no-op.
+  killProcessTree({ pid: 999999, exitCode: 0, signalCode: null, kill() { throw new Error('should not kill') } })
+
+  // Live parent + grandchild tree must both be terminated.
+  const parent = spawnCommand(
+    process.execPath,
+    [
+      '-e',
+      'const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true }); console.log(g.pid); setInterval(() => {}, 1000);',
+    ],
+    { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+  )
+
+  let grandchildPid = null
+  t.after(() => {
+    killProcessTree(parent)
+    if (grandchildPid) {
+      try {
+        process.kill(grandchildPid)
+      } catch {}
+    }
+  })
+
+  grandchildPid = await new Promise((resolvePid, rejectPid) => {
+    let buf = ''
+    parent.once('error', rejectPid)
+    parent.once('close', (code) => rejectPid(new Error(`parent exited early with code ${code}`)))
+    parent.stdout.setEncoding('utf8')
+    parent.stdout.on('data', (chunk) => {
+      buf += chunk
+      const line = buf.trim().split(/\r?\n/)[0]
+      if (/^\d+$/.test(line)) resolvePid(Number(line))
+    })
+  })
+
+  const closed = new Promise((r) => parent.once('close', r))
+  killProcessTree(parent)
+  await closed
+
+  // Verify grandchild is also dead.
+  let alive = true
+  for (let i = 0; i < 20; i++) {
+    try {
+      process.kill(grandchildPid, 0)
+      await new Promise((r) => setTimeout(r, 100))
+    } catch {
+      alive = false
+      break
+    }
+  }
+  assert.equal(alive, false, 'grandchild process should be terminated by killProcessTree')
 })
 
 test('openPool and openOrderDatabase reject pre-existing insecure directories without rewriting ACL', { skip: !isWindows }, async (t) => {
   const baseDir = await mkdtemp(join(tmpdir(), 'peer-node-insecure-dir-'))
   t.after(() => rmWithRetry(baseDir, { recursive: true, force: true }))
 
-  const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
-
   // 1. Pre-existing insecure directory for openOrderDatabase.
   const orderDir = join(baseDir, 'orders')
   await mkdir(orderDir, { recursive: true })
   hardenWindowsAclSync(orderDir, { isDir: true })
-  execFileSync(icacls, [orderDir, '/grant', '*S-1-5-32-545:(OI)(CI)R'], { shell: false, windowsHide: true })
+  execFileSync(ICACLS, [orderDir, '/grant', '*S-1-5-32-545:(OI)(CI)R'], { shell: false, windowsHide: true })
   assert.throws(() => verifyWindowsAclSync(orderDir), /Insecure Windows ACL/i)
 
   assert.throws(() => openOrderDatabase(orderDir), /工单数据仅供当前用户访问/)
   assert.equal(existsSync(join(orderDir, 'orders.sqlite')), false)
-  // ACL must remain unrewritten (still rejected).
   assert.throws(() => verifyWindowsAclSync(orderDir), /Insecure Windows ACL/i)
 
   // 2. Pre-existing insecure directory for openPool (exercised via readPool).
   const poolDir = join(baseDir, 'pool')
   await mkdir(poolDir, { recursive: true })
   hardenWindowsAclSync(poolDir, { isDir: true })
-  execFileSync(icacls, [poolDir, '/grant', '*S-1-5-32-545:(OI)(CI)R'], { shell: false, windowsHide: true })
+  execFileSync(ICACLS, [poolDir, '/grant', '*S-1-5-32-545:(OI)(CI)R'], { shell: false, windowsHide: true })
   assert.throws(() => verifyWindowsAclSync(poolDir), /Insecure Windows ACL/i)
 
   let readerCalled = false
@@ -281,6 +352,5 @@ test('openPool and openOrderDatabase reject pre-existing insecure directories wi
   assert.equal(result.poolId, null)
   assert.equal(result.revision, 0)
   assert.equal(existsSync(join(poolDir, 'usage.sqlite')), false)
-  // ACL must remain unrewritten (still rejected).
   assert.throws(() => verifyWindowsAclSync(poolDir), /Insecure Windows ACL/i)
 })

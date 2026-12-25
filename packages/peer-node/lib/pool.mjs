@@ -1,7 +1,7 @@
 import { peerEnv } from './env.mjs'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs'
+import { closeSync, constants, fstatSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +15,7 @@ import {
   verifyWindowsAclSync,
 } from './fs-security.mjs'
 
-const localDir = fileURLToPath(new URL('../.state/codex-pool/', import.meta.url))
+const localDir = fileURLToPath(new URL('../.state/codex-pool', import.meta.url))
 const scope = 'codex-bots-shared'
 const source = 'Codex account/rateLimits/read'
 const maxAge = 60_000
@@ -23,7 +23,7 @@ const maxAge = 60_000
 function privateEntry(entry, targetPath) {
   if (isWindows) {
     try {
-      verifyWindowsAclSync(targetPath, entry)
+      verifyWindowsAclSync(targetPath)
     } catch {
       throw new Error('额度目录和文件须仅本人可访问')
     }
@@ -38,8 +38,7 @@ function openPool(directory) {
   const dirBefore = assertNotSymlinkSync(directory, { allowMissing: true, expectDir: true })
   const createdDir = !dirBefore && Boolean(mkdirSync(directory, { recursive: true, mode: 0o700 }))
   if (isWindows && createdDir) hardenWindowsAclSync(directory, { isDir: true })
-  const root = lstatSync(directory)
-  if (!root.isDirectory()) throw new Error('额度目录无效')
+  const root = assertNotSymlinkSync(directory, { allowMissing: false, expectDir: true })
   privateEntry(root, directory)
   const file = join(directory, 'usage.sqlite')
   let fileBefore = assertNotSymlinkSync(file, { allowMissing: true })
@@ -66,12 +65,8 @@ function openPool(directory) {
       const after = assertNotSymlinkSync(file, { allowMissing: false })
       assertSameInode(after, entry)
     }
-    if (isWindows && createdFile) {
-      hardenWindowsAclSync(file)
-      privateEntry(fstatSync(fd), file)
-    } else {
-      privateEntry(entry, file)
-    }
+    if (isWindows && createdFile) hardenWindowsAclSync(file)
+    privateEntry(entry, file)
   } finally {
     closeSync(fd)
   }

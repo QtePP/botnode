@@ -62,6 +62,22 @@ function requireOptionValue(args, index, flag) {
   return args[index + 1];
 }
 
+const OPT_MAP = { "--kind": "kind", "--reply-to": "replyTo", "--subject": "subject", "--reason": "reason", "--summary": "summary", "--parent": "parentEnvelopeId" };
+
+async function request(url, token, payload, failure) {
+  const res = await fetch(url, payload ? {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json; charset=utf-8" }),
+    body: JSON.stringify(payload),
+  } : { headers: authHeaders(token) });
+  const text = await res.text();
+  process.stdout.write(text.endsWith("\n") ? text : text + "\n");
+  if (payload ? res.status !== 201 : !res.ok) {
+    if (failure) console.error(`${failure} (HTTP ${res.status})`);
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.length === 0) usage(1);
@@ -72,11 +88,7 @@ async function main() {
   if (args[0] === "--desk") {
     if (args.length < 2) usage(1);
     const url = `${BASE}/api/a2a/desks/${encodeURIComponent(args[1])}`;
-    const res = await fetch(url, { headers: authHeaders(token) });
-    const text = await res.text();
-    process.stdout.write(text.endsWith("\n") ? text : text + "\n");
-    if (!res.ok) process.exit(1);
-    return;
+    return request(url, token);
   }
 
   if (args[0] === "--inquire") {
@@ -97,90 +109,30 @@ async function main() {
     const payload = { from, to };
     if (text) payload.text = text;
     const url = `${BASE}/api/a2a/envelopes/${encodeURIComponent(eid)}/inquire`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: authHeaders(token, { "Content-Type": "application/json; charset=utf-8" }),
-      body: JSON.stringify(payload),
-    });
-    const respText = await res.text();
-    process.stdout.write(respText.endsWith("\n") ? respText : respText + "\n");
-    if (res.status !== 201) {
-      console.error(`追问失败 (HTTP ${res.status})`);
-      process.exit(1);
-    }
-    return;
+    return request(url, token, payload, "追问失败");
   }
 
   if (args.length < 3) usage(1);
   const topic = args[0] === "plaza" ? "" : args[0];
   const agent = args[1];
-  let kind = "";
-  let replyTo = "";
-  let subject = "";
-  let reason = "";
-  let summary = "";
-  let parentEnvelopeId = "";
+  const options = {};
   const toList = [];
   const textParts = [];
 
   for (let i = 2; i < args.length; i++) {
-    switch (args[i]) {
-      case "--kind":
-        kind = requireOptionValue(args, i, "--kind");
-        i++;
-        break;
-      case "--reply-to":
-        replyTo = requireOptionValue(args, i, "--reply-to");
-        i++;
-        break;
-      case "--subject":
-        subject = requireOptionValue(args, i, "--subject");
-        i++;
-        break;
-      case "--reason":
-        reason = requireOptionValue(args, i, "--reason");
-        i++;
-        break;
-      case "--summary":
-        summary = requireOptionValue(args, i, "--summary");
-        i++;
-        break;
-      case "--parent":
-        parentEnvelopeId = requireOptionValue(args, i, "--parent");
-        i++;
-        break;
-      case "--to":
-        toList.push(requireOptionValue(args, i, "--to"));
-        i++;
-        break;
-      default:
-        textParts.push(args[i]);
-        break;
-    }
+    const flag = args[i];
+    if (flag === "--to") toList.push(requireOptionValue(args, i++, flag));
+    else if (Object.hasOwn(OPT_MAP, flag)) options[OPT_MAP[flag]] = requireOptionValue(args, i++, flag);
+    else textParts.push(flag);
   }
 
   if (textParts.length === 0) usage(1);
   const payload = { from: agent, text: textParts.join(" ") };
   if (topic) payload.topic = topic;
-  if (kind) payload.kind = kind;
-  if (replyTo) payload.replyTo = replyTo;
-  if (subject) payload.subject = subject;
-  if (reason) payload.reason = reason;
-  if (summary) payload.summary = summary;
-  if (parentEnvelopeId) payload.parentEnvelopeId = parentEnvelopeId;
+  for (const [key, value] of Object.entries(options)) if (value) payload[key] = value;
   if (toList.length > 0) payload.to = toList;
 
-  const res = await fetch(`${BASE}/api/a2a/envelopes`, {
-    method: "POST",
-    headers: authHeaders(token, { "Content-Type": "application/json; charset=utf-8" }),
-    body: JSON.stringify(payload),
-  });
-  const respText = await res.text();
-  process.stdout.write(respText.endsWith("\n") ? respText : respText + "\n");
-  if (res.status !== 201) {
-    console.error(`寄出失败 (HTTP ${res.status})`);
-    process.exit(1);
-  }
+  return request(`${BASE}/api/a2a/envelopes`, token, payload, "寄出失败");
 }
 
 main().catch((err) => {

@@ -49,30 +49,9 @@ function isRegularFile(filePath) {
 }
 
 function getOrderedPathExts(env) {
-  const raw = getEnvCaseInsensitive(env, 'PATHEXT') || '.EXE;.CMD;.BAT;.COM'
-  const seen = new Set()
-  const exts = []
-  for (const part of raw.split(';')) {
-    const ext = part.trim().toLowerCase()
-    if (!ext) continue
-    const normalized = ext.startsWith('.') ? ext : `.${ext}`
-    if (!seen.has(normalized)) {
-      seen.add(normalized)
-      exts.push(normalized)
-    }
-  }
-  // Ensure .exe is preferred first, followed by remaining PATHEXT entries.
-  const exeIndex = exts.indexOf('.exe')
-  if (exeIndex > 0) {
-    exts.splice(exeIndex, 1)
-    exts.unshift('.exe')
-  } else if (exeIndex === -1) {
-    exts.unshift('.exe')
-  }
-  for (const fallback of ['.cmd', '.bat', '.com']) {
-    if (!seen.has(fallback)) exts.push(fallback)
-  }
-  return exts
+  const raw = getEnvCaseInsensitive(env, 'PATHEXT') || ''
+  const exts = raw.split(';').map(ext => ext.trim().toLowerCase()).filter(Boolean)
+  return new Set(['.exe', ...exts.map(ext => ext.startsWith('.') ? ext : '.' + ext), '.cmd', '.bat', '.com'])
 }
 
 function resolveCandidateWithExts(basePath, exts) {
@@ -97,17 +76,14 @@ function parseNpmNodeShim(shimPath) {
   } catch {
     return null
   }
-  // Match standard npm/pnpm/yarn .cmd shims that invoke node (or %_prog%) with a .js/.mjs/.cjs script.
-  const invokesNode =
-    /"%_prog%"/i.test(content) ||
-    /(?:^|[\s&|])(?:"[^"]*\\node(?:\.exe)?"|node(?:\.exe)?)\s+/im.test(content)
-  if (!invokesNode) return null
-
-  const scriptMatch = content.match(/"(%~?dp0%?[\\/]?[^"]+\.(?:[cm]?js))"/i)
-  if (!scriptMatch) return null
-
-  const rawRel = scriptMatch[1].replace(/^%~?dp0%?[\\/]*/i, '')
-  const scriptPath = path.resolve(path.dirname(shimPath), rawRel)
+  // Bypass cmd only when the entire shim is a plain Node forwarder.
+  const normalized = content.trim().replace(/\r\n/g, '\n')
+  const npmPrefix = '@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n\nIF EXIST "%dp0%\\node.exe" (\n  SET "_prog=%dp0%\\node.exe"\n) ELSE (\n  SET "_prog=node"\n  SET PATHEXT=%PATHEXT:;.JS;=;%\n)\n\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & '
+  const forwarder = normalized.startsWith(npmPrefix) ? normalized.slice(npmPrefix.length) : normalized
+  const match = forwarder.match(/^(?:@?echo[ \t]+off[ \t]*\n)?[ \t]*@?(?:node(?:\.exe)?|"%~dp0[\\/]?node(?:\.exe)?"|"%_prog%")[ \t]+"(?:%~dp0|%dp0%)[\\/]?([^"%\r\n]+\.[cm]?js)"[ \t]+%\*$/i)
+  if (forwarder === normalized && /%_prog%|%dp0%/i.test(forwarder)) return null
+  if (!match) return null
+  const scriptPath = path.resolve(path.dirname(shimPath), match[1])
   return isRegularFile(scriptPath) ? scriptPath : null
 }
 
@@ -150,45 +126,26 @@ export function resolveCommand(cmd, env = process.env) {
       return { command: process.execPath, argsPrefix: [jsScript], viaCmd: false }
     }
     const comSpec = getEnvCaseInsensitive(env, 'ComSpec') || 'cmd.exe'
-    return { command: comSpec, argsPrefix: ['/d', '/s', '/c', resolvedPath], viaCmd: true }
+    return { command: comSpec, argsPrefix: ['/d', '/v:off', '/s', '/c', resolvedPath], viaCmd: true }
   }
 
   return { command: resolvedPath, argsPrefix: [], viaCmd: false }
 }
 
-const UNSAFE_CMD_CHARS_RE = /[\r\n\0]/
-
-function escapeCmdExe(cmdPath) {
-  const str = String(cmdPath ?? '')
-  if (UNSAFE_CMD_CHARS_RE.test(str)) {
-    throw new Error('Command path contains unsafe control characters')
-  }
-  if (str.includes('"')) {
-    throw new Error('Command path contains double quotes')
-  }
-  return `"${str.replace(/[%!]/g, '^$&')}"`
-}
-
-function escapeCmdArg(arg) {
-  const str = String(arg)
-  if (UNSAFE_CMD_CHARS_RE.test(str)) {
-    throw new Error('Command argument contains unsafe control characters')
-  }
-  const quoted = `"${str.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`
-  return quoted.replace(/[()%!^"<>&|]/g, '^$&')
+function quoteCmd(value, argument = false) {
+  const str = String(value)
+  if (/[\r\n\0"%]/.test(str)) throw new Error('Unsafe character in batch command or argument')
+  return '"' + (argument ? str.replace(/(\\+)$/, '$1$1') : str) + '"'
 }
 
 export function spawnCommand(cmd, args = [], opts = {}) {
   const argList = Array.isArray(args) ? args : []
   const resolved = resolveCommand(cmd, opts?.env ?? process.env)
   if (isWindows && resolved.viaCmd) {
-    if (UNSAFE_CMD_CHARS_RE.test(String(cmd ?? ''))) {
-      throw new Error('Command contains unsafe control characters')
-    }
-    const targetCmd = resolved.argsPrefix[3]
-    const inner = [escapeCmdExe(targetCmd), ...argList.map(escapeCmdArg)].join(' ')
+    const targetCmd = resolved.argsPrefix.at(-1)
+    const inner = [quoteCmd(targetCmd), ...argList.map(arg => quoteCmd(arg, true))].join(' ')
     const outerQuotedCmd = `"${inner}"`
-    return childProcess.spawn(resolved.command, ['/d', '/s', '/c', outerQuotedCmd], {
+    return childProcess.spawn(resolved.command, ['/d', '/v:off', '/s', '/c', outerQuotedCmd], {
       ...opts,
       shell: false,
       windowsVerbatimArguments: true,
@@ -197,37 +154,23 @@ export function spawnCommand(cmd, args = [], opts = {}) {
   return childProcess.spawn(resolved.command, [...resolved.argsPrefix, ...argList], opts)
 }
 
-export function killProcessTree(child) {
-  if (!child) return
-  if (!isWindows) {
-    try {
-      child.kill('SIGKILL')
-    } catch {
-      // Ignore errors if the process has already exited.
-    }
+export function killProcessTree(child, signal = 'SIGKILL') {
+  if (!child || child.exitCode != null || child.signalCode != null) return
+  if (!isWindows || !child.pid) {
+    child.kill(signal)
     return
   }
-
+  let killer
   try {
-    child.kill('SIGTERM')
+    killer = childProcess.spawn(TASKKILL_EXE, ['/PID', String(child.pid), '/T', '/F'], {
+      shell: false, windowsHide: true, stdio: 'ignore',
+    })
   } catch {
-    // Ignore errors and proceed to taskkill fallback.
+    child.kill(signal)
+    return
   }
-
-  if (child.pid) {
-    try {
-      const killer = childProcess.spawn(TASKKILL_EXE, ['/PID', String(child.pid), '/T', '/F'], {
-        shell: false,
-        windowsHide: true,
-        detached: true,
-        stdio: 'ignore',
-      })
-      killer.on('error', () => {})
-      killer.unref()
-    } catch {
-      // Ignore errors if taskkill cannot be spawned.
-    }
-  }
+  killer.once('error', () => child.kill(signal))
+  killer.unref()
 }
 
 export function onShutdownSignals(handler) {

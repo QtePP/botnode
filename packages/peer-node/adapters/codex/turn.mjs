@@ -115,7 +115,7 @@ function readEvents() {
 function execute(args, cwd, input, signal, timeoutMs) {
   const keys = process.platform === 'win32'
     ? ['HOME', 'PATH', 'TMPDIR', 'CODEX_HOME', ...WIN_ENV_KEYS]
-    : ['HOME', 'PATH', 'TMPDIR']
+    : ['HOME', 'PATH', 'TMPDIR', 'CODEX_HOME']
   const env = Object.fromEntries(keys.filter(key => process.env[key]).map(key => [key, process.env[key]]))
   return new Promise((resolve, reject) => {
     const child = spawnCommand(defaultExecutable(), args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
@@ -128,7 +128,7 @@ function execute(args, cwd, input, signal, timeoutMs) {
       if (failure) return
       failure = error
       if (process.platform === 'win32') {
-        killProcessTree(child)
+        killProcessTree(child, 'SIGTERM')
       } else {
         child.kill('SIGTERM')
         force = setTimeout(() => killProcessTree(child), 1000)

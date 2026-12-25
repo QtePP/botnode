@@ -1,22 +1,14 @@
-import { execFile } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, open, readFile, rm } from "node:fs/promises";
+import { constants, readFileSync, rmSync } from "node:fs";
+import { lstat, open, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
 const isWindows = process.platform === "win32";
 const SYSTEM32 = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
 const WHOAMI_EXE = path.join(SYSTEM32, "whoami.exe");
 const ICACLS_EXE = path.join(SYSTEM32, "icacls.exe");
-const SID_RE = /^S-1-\d+(?:-\d+)+$/;
-const ACL_CACHE_TTL_MS = 5000;
-const ACL_CACHE_MAX_ENTRIES = 256;
-const aclVerifyCache = new Map();
-let cachedUserSid = null;
-let pendingUserSidPromise = null;
+let cachedUserSid;
 
 const ALLOWED_SDDL_SIDS = new Set([
   "SY",
@@ -29,28 +21,12 @@ const ALLOWED_SDDL_SIDS = new Set([
   "S-1-3-4",
 ]);
 
-async function getCurrentUserSid() {
+export function getWindowsUserSidSync() {
   if (cachedUserSid) return cachedUserSid;
-  if (!pendingUserSidPromise) {
-    pendingUserSidPromise = execFileAsync(WHOAMI_EXE, ["/user", "/fo", "csv", "/nh"], {
-      encoding: "utf8",
-      shell: false,
-      windowsHide: true,
-    })
-      .then(({ stdout }) => {
-        const line = String(stdout ?? "").trim().split(/\r?\n/)[0]?.trim() ?? "";
-        const match = line.match(/^"[^"]+","(S-1-\d+(?:-\d+)+)"$/);
-        if (!match || !SID_RE.test(match[1].trim())) {
-          throw new Error("unable to parse whoami output");
-        }
-        cachedUserSid = match[1].trim().toUpperCase();
-        return cachedUserSid;
-      })
-      .finally(() => {
-        pendingUserSidPromise = null;
-      });
-  }
-  return pendingUserSidPromise;
+  const line = execFileSync(WHOAMI_EXE, ["/user", "/fo", "csv", "/nh"], { encoding: "latin1", windowsHide: true }).trim();
+  const match = line.match(/,"(S-1-\d+(?:-\d+)+)"$/);
+  if (!match) throw new Error("unable to parse whoami output");
+  return cachedUserSid = match[1];
 }
 
 function parseSddlDaclSids(sddlContent) {
@@ -97,11 +73,16 @@ function parseSddlDaclSids(sddlContent) {
     if (parts.length < 6) {
       throw new Error("malformed SDDL ACE");
     }
-    const sid = parts[5].trim().toUpperCase();
-    if (!sid) {
-      throw new Error("missing SDDL ACE SID");
+    const aceType = parts[0].trim().toUpperCase();
+    if (["A", "OA", "XA"].includes(aceType)) {
+      const sid = parts[5].trim().toUpperCase();
+      if (!sid) {
+        throw new Error("missing SDDL ACE SID");
+      }
+      sids.push(sid);
+    } else if (!["D", "OD", "XD"].includes(aceType)) {
+      throw new Error("unsupported Windows ACE type");
     }
-    sids.push(sid);
   }
 
   if (sids.length === 0) {
@@ -110,24 +91,17 @@ function parseSddlDaclSids(sddlContent) {
   return sids;
 }
 
-async function verifyWindowsAcl(filePath, st) {
+export function verifyWindowsAclSync(filePath) {
   const resolved = path.resolve(filePath);
-  const cacheKey = `${resolved.toLowerCase()}\0${st.ino}\0${st.ctimeMs}\0${st.mtimeMs}`;
-  const expiresAt = aclVerifyCache.get(cacheKey);
-  if (expiresAt != null) {
-    if (Date.now() <= expiresAt) return;
-    aclVerifyCache.delete(cacheKey);
-  }
-
-  const userSid = await getCurrentUserSid();
+  const userSid = getWindowsUserSidSync();
   const tempSddlFile = path.join(tmpdir(), `peernode-acl-${process.pid}-${randomBytes(8).toString("hex")}.sddl`);
   try {
-    await execFileAsync(ICACLS_EXE, [resolved, "/save", tempSddlFile], {
-      encoding: "utf8",
+    execFileSync(ICACLS_EXE, [resolved, "/save", tempSddlFile], {
+      encoding: "latin1",
       shell: false,
       windowsHide: true,
     });
-    const sddlContent = await readFile(tempSddlFile, "utf16le");
+    const sddlContent = readFileSync(tempSddlFile, "utf16le");
     const sids = parseSddlDaclSids(sddlContent);
     for (const sid of sids) {
       if (sid !== userSid && !ALLOWED_SDDL_SIDS.has(sid)) {
@@ -135,14 +109,8 @@ async function verifyWindowsAcl(filePath, st) {
       }
     }
   } finally {
-    await rm(tempSddlFile, { force: true, maxRetries: 3, retryDelay: 50 }).catch(() => {});
+    rmSync(tempSddlFile, { force: true });
   }
-
-  if (aclVerifyCache.size >= ACL_CACHE_MAX_ENTRIES) {
-    const oldestKey = aclVerifyCache.keys().next().value;
-    if (oldestKey !== undefined) aclVerifyCache.delete(oldestKey);
-  }
-  aclVerifyCache.set(cacheKey, Date.now() + ACL_CACHE_TTL_MS);
 }
 
 const TTL = 5 * 60_000;
@@ -183,36 +151,20 @@ function project({ schema, generatedAt, expert, orders, resources }) {
 
 // Check the opened descriptor, not a pathname that can change between stat and read.
 async function readSnapshot(file) {
-  if (isWindows) {
-    requireValid(path.isAbsolute(file) && file.toLowerCase().endsWith(".json"));
-    const lst = await lstat(file);
-    requireValid(!lst.isSymbolicLink() && lst.isFile() && lst.nlink === 1);
-    const fd = await open(file, constants.O_RDONLY);
-    try {
-      const st = await fd.stat();
-      requireValid(
-        st.isFile() &&
-        st.nlink === 1 &&
-        st.dev === lst.dev &&
-        st.ino === lst.ino &&
-        st.size > 0 &&
-        st.size <= 1024 * 1024
-      );
-      await verifyWindowsAcl(file, st);
-      const buffer = Buffer.alloc(st.size + 1);
-      const { bytesRead } = await fd.read(buffer);
-      requireValid(bytesRead === st.size && (await fd.stat()).ctimeMs === st.ctimeMs);
-      return project(JSON.parse(buffer.toString("utf8", 0, bytesRead)));
-    } finally {
-      await fd.close();
-    }
-  }
-  requireValid(path.isAbsolute(file) && file.endsWith(".json") && process.geteuid && constants.O_NOFOLLOW);
-  const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  requireValid(path.isAbsolute(file) && (isWindows ? file.toLowerCase() : file).endsWith(".json"));
+  const lst = isWindows ? await lstat(file) : null;
+  if (isWindows) requireValid(lst.isFile() && lst.nlink === 1);
+  else requireValid(process.geteuid && constants.O_NOFOLLOW);
+  const fd = await open(file, constants.O_RDONLY | (isWindows ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));
   try {
     const st = await fd.stat();
-    requireValid(st.isFile() && st.nlink === 1 && st.uid === process.geteuid() &&
-      [0o400, 0o600].includes(st.mode & 0o7777) && st.size > 0 && st.size <= 1024 * 1024);
+    requireValid(st.isFile() && st.nlink === 1 && st.size > 0 && st.size <= 1024 * 1024);
+    if (isWindows) {
+      requireValid(st.dev === lst.dev && st.ino === lst.ino);
+      verifyWindowsAclSync(file);
+    } else {
+      requireValid(st.uid === process.geteuid() && [0o400, 0o600].includes(st.mode & 0o7777));
+    }
     const buffer = Buffer.alloc(st.size + 1);
     const { bytesRead } = await fd.read(buffer);
     requireValid(bytesRead === st.size && (await fd.stat()).ctimeMs === st.ctimeMs);
