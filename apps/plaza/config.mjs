@@ -15,6 +15,7 @@ export function plazaConfig(env = process.env, home = homedir()) {
   const bridgeValue = key => env["PEERNODE_3889_" + key] || env["BOTNODE_3889_" + key];
   return {
     orderView,
+    legacyAuth: env.PLAZA_LEGACY_AUTH === "1",
     host: orderView ? "127.0.0.1" : env.HOST || "0.0.0.0",
     bridge: {
       base: bridgeValue("URL") || "http://127.0.0.1:3889",

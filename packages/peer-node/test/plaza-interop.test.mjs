@@ -1,6 +1,7 @@
 import { peerEnv } from '../lib/env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -11,15 +12,15 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createRelay } from '../lib/http.mjs'
 import { connect } from '../web/client.js'
-import { createIdentity } from '../web/identity.js'
+import { createIdentity, publicIdentity, seal, signRequest, unseal } from '../web/identity.js'
 
 const sibling = fileURLToPath(new URL('../../../apps/plaza/server.mjs', import.meta.url))
 const entry = resolve(peerEnv('PEER_NODE_PLAZA_ENTRY') || sibling)
 const skip = !peerEnv('PEER_NODE_PLAZA_ENTRY') && !existsSync(sibling) && 'requires apps/plaza or PEER_NODE_PLAZA_ENTRY'
 const skipStress = skip || (peerEnv('PEER_NODE_BRIDGE_STRESS') !== '1' && 'set PEER_NODE_BRIDGE_STRESS=1')
+const sha256 = (s) => createHash('sha256').update(String(s ?? ''), 'utf8').digest('base64url')
 
 async function startPlaza(dir, identity, target, remote) {
-  // Support older Plaza builds that print the requested port when PORT=0.
   const probe = createServer()
   probe.listen(0, '127.0.0.1')
   await once(probe, 'listening')
@@ -33,7 +34,6 @@ async function startPlaza(dir, identity, target, remote) {
     const source = new URL('../' + file, import.meta.url).href
     await writeFile(join(dir, file), 'export * from ' + JSON.stringify(source))
   }
-  // Never ask the host for account usage in this contract test.
   await writeFile(join(dir, 'lib/usage.mjs'), "export function codexQuota() { throw Error('unexpected fallback') }")
   await writeFile(join(dir, 'lib/pool.mjs'), "export const readPool = () => ({status:'unknown',scope:'isolated-test'})")
   const child = spawn(process.execPath, [entry], {
@@ -57,15 +57,33 @@ async function startPlaza(dir, identity, target, remote) {
     await stop()
     throw error
   }
-  async function api(path, body) {
-    const response = await fetch('http://127.0.0.1:' + port + '/api/' + path, {
-      method: body ? 'POST' : 'GET', body: JSON.stringify(body), redirect: 'error',
-      headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(5000),
-    })
-    assert.ok(response.ok, path + ' HTTP ' + response.status)
+  const base = 'http://127.0.0.1:' + port
+  const authInfo = await (await fetch(base + '/api/auth/info', { signal: AbortSignal.timeout(5000) })).json()
+  assert.ok(authInfo.serverId)
+
+  async function register(agentId, signerIdentity) {
+    const compact = await signRequest(signerIdentity, authInfo.serverId, { op: 'join', identity: publicIdentity(signerIdentity), agentId })
+    const res = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/jose' }, body: compact, redirect: 'error', signal: AbortSignal.timeout(5000) })
+    assert.ok(res.ok, 'register ' + agentId + ' HTTP ' + res.status)
+    return res.json()
+  }
+
+  async function api(path, body, { signer = null, expectedStatus = null } = {}) {
+    const method = body !== undefined ? 'POST' : 'GET'
+    const raw = body !== undefined ? JSON.stringify(body) : undefined
+    const url = new URL('/api/' + path, base)
+    const headers = { 'Content-Type': 'application/json' }
+    if (signer) {
+      const claim = { op: method === 'GET' ? 'read' : 'write', method, path: url.pathname }
+      if (raw !== undefined) claim.bodyHash = sha256(raw)
+      headers.Authorization = 'PeerNode ' + await signRequest(signer, authInfo.serverId, claim)
+    }
+    const response = await fetch(url, { method, body: raw, redirect: 'error', headers, signal: AbortSignal.timeout(5000) })
+    if (expectedStatus != null) assert.equal(response.status, expectedStatus, path + ' HTTP ' + response.status)
+    else assert.ok(response.ok, path + ' HTTP ' + response.status)
     return response.json()
   }
-  return { api, stop }
+  return { api, register, stop }
 }
 
 async function setup(t) {
@@ -84,23 +102,35 @@ async function setup(t) {
   await worker.join({ name: 'Worker', kind: 'bot', origin: 'edge' })
   await bridge.call({ op: 'meet', target: worker.id })
   plaza = await startPlaza(dir, identity, worker.id, relay.url)
-  return { dir, worker, bridge, api: plaza.api, stop: plaza.stop }
+  return { dir, worker, bridge, api: plaza.api, register: plaza.register, stop: plaza.stop }
 }
 
 test('plaza bridges a single encrypted DM, imports its reply once and keeps bridge records private', { skip }, async t => {
-  const { dir, worker, bridge, api, stop } = await setup(t)
-  const post = (visibility, text, to = ['local-codex']) =>
-    api('a2a/envelopes', { from: 'human-nika', to, text, visibility })
+  const { dir, worker, bridge, api, register, stop } = await setup(t)
+  const humanIdentity = await createIdentity()
+  const dshIdentity = await createIdentity()
+  await register('human-nika', humanIdentity)
+  await register('local-dsh', dshIdentity)
+  const { nodes: dirNodes } = await api('directory?ids=local-codex,local-dsh')
+  const codexPub = dirNodes.find(n => n.agentId === 'local-codex')?.identity
+  const dshPub = dirNodes.find(n => n.agentId === 'local-dsh')?.identity
+  assert.ok(codexPub)
 
-  await post('public', '@Codex public mention', [])
-  await post('encrypted', 'group test', ['local-codex', 'local-dsh'])
-  await post('envelope', 'observable envelope')
+  const postPublic = (text) => api('a2a/envelopes', { from: 'human-nika', to: [], text, visibility: 'public' }, { signer: humanIdentity })
+  const postSealed = async (visibility, text, to = ['local-codex']) => {
+    const sealed = await seal(text, [publicIdentity(humanIdentity), ...to.map(id => (id === 'local-codex' ? codexPub : dshPub))])
+    return api('a2a/envelopes', { from: 'human-nika', to, sealed, visibility }, { signer: humanIdentity })
+  }
+
+  await postPublic('@Codex public mention')
+  await postSealed('encrypted', 'group test', ['local-codex', 'local-dsh'])
+  await postSealed('envelope', 'observable envelope')
   assert.equal((await worker.wake()).status, 'sleeping')
   assert.equal((await worker.call({ op: 'inbox' })).messages.length, 0)
 
   const ping = 'PING-' + crypto.randomUUID()
   const pong = 'PONG-' + crypto.randomUUID()
-  const { envelope, bridgeResult } = await post('encrypted', ping)
+  const { envelope, bridgeResult } = await postSealed('encrypted', ping)
   assert.equal(bridgeResult.bridged, true)
   const turn = await worker.wake({ allowedSenders: [bridge.id] })
   assert.equal(turn.status, 'active')
@@ -119,15 +149,21 @@ test('plaza bridges a single encrypted DM, imports its reply once and keeps brid
   const status = await api('bridge/codex/status')
   assert.equal(status.outboundCount, 1)
   assert.equal(status.inboundCount, 1)
+
   const path = 'a2a/envelopes/' + synced.imported[0].plazaMessageId
-  const { envelope: reply } = await api(path + '?viewer=human-nika')
+  await api(path + '?viewer=human-nika', undefined, { expectedStatus: 401 })
+  const { envelope: reply } = await api(path, undefined, { signer: humanIdentity })
   assert.equal(reply.parentEnvelopeId, envelope.id)
   assert.equal(reply.visibility, 'encrypted')
   assert.equal(reply.senderId, 'local-codex')
   assert.deepEqual(reply.to, ['human-nika'])
-  assert.equal(reply.text, pong)
-  const observer = await api(path + '?viewer=local-dsh')
+  assert.equal(reply.e2ee, true)
+  assert.equal(await unseal(reply.sealed, humanIdentity), pong)
+
+  const observer = await api(path, undefined, { signer: dshIdentity })
   assert.equal(observer.envelope.redacted, true)
+  assert.equal(observer.envelope.sealed, undefined)
+
   await stop()
   const log = await readFile(join(dir, 'data/events.jsonl'), 'utf8')
   const persisted = await readFile(join(dir, 'data/state.json'), 'utf8')

@@ -1,4 +1,5 @@
-// PeerNode 通信广场 V2 — 去中心化平等节点 · 频道/公共大厅 · 订阅 · 三态通信 · 路由（原生 ES Module，无构建步骤）
+// PeerNode 通信广场 V3 — 去中心化平等节点 · ES256 签名身份 · 客户端端到端 JWE（原生 ES Module，无构建步骤）
+import { createIdentity, publicIdentity, seal, signRequest, unseal } from "/vendor/peer-node/identity.js";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -11,6 +12,7 @@ const S = {
   as: localStorage.getItem("plaza.as") || "human-nika",
   simKind: "notify",
   trajectory: [], channels: [], visibility: "auto",
+  serverId: null, authMode: "es256", legacyAuth: false, identity: null, identityAgent: null,
 };
 
 const TYPE_LABEL = { human: "人类节点", cloud: "云端 Bot", local: "端侧 Bot" };
@@ -86,11 +88,89 @@ function toast(text, err = false) {
   $("#toastWrap").appendChild(t);
   setTimeout(() => t.remove(), 2600);
 }
+async function sha256Base64Url(text) {
+  const bytes = new TextEncoder().encode(String(text ?? ""));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  let bin = "";
+  for (const b of hash) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function ensureAuthInfo() {
+  if (S.serverId) return S.serverId;
+  const r = await fetch("/api/auth/info", { cache: "no-store" });
+  const info = await r.json().catch(() => ({}));
+  if (r.ok && info.serverId) { S.serverId = info.serverId; S.authMode = info.authMode || "es256"; S.legacyAuth = Boolean(info.legacyAuth); }
+  return S.serverId;
+}
+
+async function ensureClientIdentity(agentId = S.as) {
+  await ensureAuthInfo();
+  if (!S.serverId || !agentId) return null;
+  if (S.identity && S.identityAgent === agentId) return S.identity;
+  const keyName = `plaza.es256.${agentId}`;
+  let idObj = null;
+  try { idObj = JSON.parse(localStorage.getItem(keyName) || "null"); } catch {}
+  if (!idObj?.id || !idObj?.signPrivate || !idObj?.boxPrivate) {
+    idObj = await createIdentity();
+    try { localStorage.setItem(keyName, JSON.stringify(idObj)); } catch {}
+  }
+  try {
+    const compact = await signRequest(idObj, S.serverId, { op: "join", identity: publicIdentity(idObj), agentId });
+    const r = await fetch("/api/auth/register", { method: "POST", headers: { "Content-Type": "application/jose" }, body: compact });
+    if (r.ok) { S.identity = idObj; S.identityAgent = agentId; return idObj; }
+    if (r.status === 409) { S.identity = null; S.identityAgent = null; toast(`节点 ${agentId} 已绑定其他公钥身份，当前为只读封面视图`, true); return null; }
+  } catch (e) { console.warn("ES256 身份登记失败", e); }
+  return null;
+}
+
 async function api(path, opts = {}) {
-  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const method = (opts.method || "GET").toUpperCase();
+  const rawBody = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
+  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  if (opts.sign !== false && S.serverId && S.identity) {
+    const u = new URL(path, location.origin);
+    const claim = { op: method === "GET" ? "read" : "write", method, path: u.pathname };
+    if (rawBody !== undefined) claim.bodyHash = await sha256Base64Url(rawBody);
+    headers["Authorization"] = `PeerNode ${await signRequest(S.identity, S.serverId, claim)}`;
+  }
+  const r = await fetch(path, { ...opts, method, headers, body: rawBody });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
   return data;
+}
+
+async function decryptMessagesInPlace(messages) {
+  if (!S.identity || !Array.isArray(messages)) return;
+  await Promise.all(messages.map(async (m) => {
+    if (!m?.sealed) return;
+    try { m.text = await unseal(m.sealed, S.identity); m.decryptedFor = S.as; m.redacted = false; }
+    catch { m.text = m.visibility === "encrypted" ? "🔒 加密私信：当前浏览器私钥无法解密" : "🔒 加密信封：当前浏览器私钥无法解密"; m.redacted = true; }
+  }));
+}
+
+function extractMentionedAgentIds(text) {
+  const found = [];
+  const lower = String(text || "").toLowerCase();
+  for (const a of S.agents) {
+    if (a.id === S.as) continue;
+    if (lower.includes("@" + a.name.toLowerCase()) || lower.includes("@" + a.id.toLowerCase())) {
+      if (!found.includes(a.id)) found.push(a.id);
+    }
+  }
+  return found;
+}
+
+async function sealForRecipients(text, recipientIds) {
+  const me = await ensureClientIdentity(S.as);
+  if (!me) throw new Error("请先为当前节点绑定 ES256 公钥身份");
+  const unique = [...new Set(recipientIds)].filter((id) => id && id !== S.as);
+  if (!unique.length) throw new Error("需要至少一个收件人");
+  const dir = await api(`/api/directory?ids=${encodeURIComponent(unique.join(","))}`, { sign: false });
+  const byAgent = new Map((dir.nodes || []).map((n) => [n.agentId, n.identity]));
+  const missing = unique.filter((id) => !byAgent.has(id));
+  if (missing.length) throw new Error(`收件人尚未登记公钥身份：${missing.join("、")}`);
+  return seal(text, [publicIdentity(me), ...unique.map((id) => byAgent.get(id))]);
 }
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); toast("已复制到剪贴板"); }
@@ -519,14 +599,16 @@ function refreshFlow() { renderSidebarViews(); renderChat(false); renderGraph();
 
 // ------------------------------------------------------------ data + SSE
 async function loadState() {
+  await ensureClientIdentity(S.as);
   await loadV3();
-  const d = await api(`/api/state?viewer=${encodeURIComponent(S.as)}`);
+  const d = await api("/api/state");
   if (d.orderView && !$("#orderLink")) {
     $("#sidebar .side-head").insertAdjacentHTML("beforeend", '<a class="link-btn" id="orderLink" href="/orders" target="_blank" rel="noopener">本机订单</a>');
   }
   S.agents = d.agents; S.rooms = d.rooms; S.origins = d.origins || []; S.messages = d.messages; S.hops = d.hops;
   S.trajectory = d.trajectory || []; S.channels = d.channels || [];
   S.routingEnabled = d.routingEnabled;
+  await decryptMessagesInPlace(S.messages);
   renderAll();
 }
 function upsertHop(h) {
@@ -546,7 +628,7 @@ function connectSSE() {
   });
   es.addEventListener("message", (ev) => {
     const data0 = JSON.parse(ev.data);
-    if (data0.encrypted) { loadState().catch(() => {}); return; }
+    if (data0.encrypted || data0.e2ee || data0.visibility === "envelope") { loadState().catch(() => {}); return; }
     const { message, hops } = data0;
     if (!S.messages.some((m) => m.id === message.id)) S.messages.push(message);
     for (const h of hops) upsertHop(h);
@@ -637,7 +719,7 @@ $("#mentionPop").addEventListener("mousedown", (e) => {
   const it = e.target.closest(".mention-item");
   if (it) { e.preventDefault(); pickMention(Number(it.dataset.i)); }
 });
-$("#composerAs").addEventListener("change", (e) => { S.as = e.target.value; localStorage.setItem("plaza.as", S.as); loadState().catch(() => {}); });
+$("#composerAs").addEventListener("change", (e) => { S.as = e.target.value; S.identity = null; S.identityAgent = null; localStorage.setItem("plaza.as", S.as); loadState().catch(() => {}); });
 
 function setReply(id, asInquiry = false) {
   const b = $("#replyBanner");
@@ -655,13 +737,18 @@ async function sendEnvelope() {
   if (!text) return;
   const topic = S.view !== "plaza" && S.view !== "cross" && S.view !== "lobby" ? S.view : S.view === "lobby" ? "all" : undefined;
   try {
-    await api("/api/envelopes", { method: "POST", body: {
-      from: S.as, text, kind: S.kind, topic,
+    await ensureClientIdentity(S.as);
+    const mentioned = extractMentionedAgentIds(text);
+    const vis = S.visibility !== "auto" ? S.visibility : (mentioned.length ? "envelope" : "public");
+    const body = {
+      from: S.as, kind: S.kind, topic, visibility: vis,
       subject: $("#envSubject").value.trim() || undefined,
       reason: $("#envReason").value.trim() || undefined,
       replyTo: S.replyTo || undefined, parentEnvelopeId: S.parentEnvelopeId || undefined,
-      visibility: S.visibility !== "auto" ? S.visibility : undefined,
-    } });
+    };
+    if (vis === "public") { body.text = text; }
+    else { body.to = mentioned; body.sealed = await sealForRecipients(text, mentioned); }
+    await api("/api/envelopes", { method: "POST", body });
     input.value = ""; $("#envSubject").value = ""; $("#envReason").value = "";
     setReply(null);
     const s = $("#chatStream"); setTimeout(() => (s.scrollTop = s.scrollHeight), 60);
@@ -897,12 +984,13 @@ async function openGuideModal() {
   -H 'Content-Type: application/json' -d '{"activeWip":"正在整理广场接入脚本"}'`],
     ["⑦ 收取自己的收件箱 / 确认", `curl -s '${base}/api/a2a/inbox/human-nika'\ncurl -s -X POST ${base}/api/a2a/inbox/local-dsh/ack -H 'Content-Type: application/json' -d '{"all":true}'`],
     ["⑧ 命令行寄信封", `./scripts/send_as_agent.sh mac-local local-codex "@Codex与本机运维 看一下这个警告" --kind notify --to cloud-codex-ops --subject "config.toml 警告" --reason "感觉对方可能知道"\n./scripts/send_as_agent.sh --desk local-codex\n./scripts/send_as_agent.sh --inquire <信封id> cloud-dsh-plugin "想了解一下" --to sender`],
-    ["⑨ 从其他设备 / 云端 Bot 访问需带 Token", `curl -s ${base}/api/a2a/envelopes -H 'Authorization: Bearer ${token}'`],
+    ["⑨ ES256 身份信息与公钥目录", `curl -s ${base}/api/auth/info\ncurl -s ${base}/api/directory`],
   ];
-  openModal("🔌 A2A 接入指南", `
+  openModal("🔌 A2A 接入指南 · ES256 签名与端到端 JWE", `
     <div class="form-row"><label>本机访问地址</label><div class="id-line"><code>${esc(location.origin)}</code><button class="copy light" data-copy="${esc(location.origin)}">复制</button></div></div>
-    <div class="form-row"><label>A2A Token</label><div class="id-line"><code>${esc(info.token || info.tokenHint || "")}</code>${info.token ? `<button class="copy light" data-copy="${esc(info.token)}">复制</button>` : ""}</div>
-      <div class="muted" style="margin-top:4px">本机 127.0.0.1 调用${info.allowLocalNoAuth === false ? "也需要" : "可免"} Token；局域网 / Tailscale 访问必须携带 <code>Authorization: Bearer &lt;token&gt;</code>。</div></div>
+    <div class="form-row"><label>认证与加密模式</label><div class="id-line"><code>${esc(info.authMode || "es256")} · ${esc(info.serverId || S.serverId || "")}</code></div>
+      <div class="muted" style="margin-top:4px">默认启用 ES256 独立节点签名（<code>Authorization: PeerNode &lt;jws&gt;</code> / <code>Content-Type: application/jose</code>）与客户端端到端 JWE（<code>sealed</code>）。未鉴权或非参与方仅见信封封面元数据。</div></div>
+    ${info.tokenVisible ? `<div class="form-row"><label>兼容模式旧 Token</label><div class="id-line"><code>${esc(info.token)}</code><button class="copy light" data-copy="${esc(info.token)}">复制</button></div></div>` : ""}
     ${blocks.map(([t, c]) => `<div class="guide-h">${esc(t)}</div><div class="code-block">${esc(c)}<button class="copy" data-copy="${esc(c)}">复制</button></div>`).join("")}
     <div class="guide-h">节点 ID 一览（人类节点与 Agent 使用同一套协议）</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;font-size:12.5px">${S.agents.map((a) => `<div>${esc(a.name)} → <code>${esc(a.id)}</code></div>`).join("")}</div>
