@@ -7,14 +7,59 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import {
+  DEFAULT_GEMINI_MODEL,
   DEFAULT_TIMEOUT_MS,
   appendSessionExchange,
   buildGeminiGatewayEnv,
+  callGeminiGateway,
+  getSessionMessages,
+  resolveGeminiGatewayConfig,
 } from '../contract.mjs'
 
 export function createAcpAdapter(options = {}) {
+  const requestedMode = String(options.mode || 'gateway').toLowerCase()
+  const useAcpProcess = ['acp', 'cli', 'stdio'].includes(requestedMode)
+  if (!useAcpProcess) {
+    const gw = resolveGeminiGatewayConfig(options, options.env || process.env)
+    const model = options.model || gw.model || DEFAULT_GEMINI_MODEL
+    const timeoutMs = Number(options.timeoutMs || DEFAULT_TIMEOUT_MS)
+    const systemPrompt = options.systemPrompt ||
+      'You are an ACP runtime node on PeerNode powered by Gemini. Respond clearly and concisely.'
+    return {
+      name: 'acp',
+      runtime: options.runtime || 'acp',
+      model,
+      mode: 'gateway',
+      async executeTurn({ prompt, session }) {
+        const userText = String(prompt || '').trim()
+        if (!userText) throw new Error('AcpAdapter requires a non-empty prompt')
+        const cfg = resolveGeminiGatewayConfig(options, options.env || process.env)
+        const history = getSessionMessages(session, options.maxHistoryMessages || 20)
+        const result = await callGeminiGateway({
+          baseUrl: cfg.baseUrl,
+          apiKey: cfg.apiKey,
+          model,
+          messages: [...history, { role: 'user', content: userText }],
+          systemPrompt,
+          maxTokens: Number(options.maxTokens || 1024),
+          temperature: options.temperature,
+          timeoutMs,
+          fetchImpl: options.fetchImpl,
+        })
+        appendSessionExchange(session, userText, result.reply)
+        return {
+          status: 'completed',
+          reply: result.reply,
+          summary: result.reply,
+          model: result.model,
+          usage: result.usage,
+          meta: { mode: 'gateway', responseId: result.responseId, baseUrl: cfg.baseUrl },
+        }
+      },
+    }
+  }
   if (!options.command) {
-    throw new Error('AcpAdapter requires options.command (path to ACP JSON-RPC stdio agent)')
+    throw new Error('AcpAdapter in acp/cli mode requires options.command (path to ACP JSON-RPC stdio agent)')
   }
   const command = options.command
   const args = Array.isArray(options.args) ? options.args : []

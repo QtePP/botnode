@@ -83,7 +83,7 @@ export async function runHumanToAgentTurn(options = {}) {
 
   const humanSlug = String(options.human || 'human-nika').trim()
   const agentSlug = String(options.agent || `agent-${adapterName}`).trim()
-  const model = options.model || (['gemini', 'freehand', 'dsh'].includes(adapterName) ? DEFAULT_GEMINI_MODEL : undefined)
+  const model = options.model || DEFAULT_GEMINI_MODEL
 
   const adapter = registry.create(adapterName, {
     model,

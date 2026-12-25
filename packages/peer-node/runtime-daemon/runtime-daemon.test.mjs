@@ -241,6 +241,7 @@ test('CodexAdapter, AcpAdapter (JSON-RPC stdio), and CustomCliAdapter all execut
 console.log('codex-ok:' + process.argv.slice(2).join('|'))
 `, { mode: 0o755 })
     const codex = registry.create('codex', {
+      mode: 'cli',
       command: process.execPath,
       args: [mockCodex, 'exec', '{prompt}'],
     })
@@ -270,7 +271,7 @@ rl.on('line', line => {
   }
 })
 `, { mode: 0o755 })
-    const acp = registry.create('acp', { command: process.execPath, args: [mockAcp] })
+    const acp = registry.create('acp', { mode: 'acp', command: process.execPath, args: [mockAcp] })
     const acpSession = { sessionKey: 'dm:peer-1' }
     const rAcp1 = await acp.executeTurn({ prompt: 'first acp', session: acpSession })
     const rAcp2 = await acp.executeTurn({ prompt: 'second acp', session: acpSession })
@@ -285,7 +286,7 @@ rl.on('line', line => {
 import { readFileSync } from 'node:fs'
 console.log('custom:' + readFileSync(0, 'utf8').trim())
 `, { mode: 0o755 })
-    const custom = registry.create('custom-cli', { command: process.execPath, args: [mockCli], promptVia: 'stdin' })
+    const custom = registry.create('custom-cli', { mode: 'cli', command: process.execPath, args: [mockCli], promptVia: 'stdin' })
     const rCustom = await custom.executeTurn({ prompt: 'orca fleet', session: {} })
     assert.equal(rCustom.reply, 'custom:orca fleet')
   } finally {
@@ -415,6 +416,32 @@ test('run-cli: executes Gemini turn and auto-reports agent_observed turn to 3892
     assert.equal(specs[1].adapter, 'freehand')
   } finally {
     await new Promise(r => mock3892.close(r))
+    await gw.close()
+  }
+})
+
+test('Codex, ACP, and custom-cli default to Gemini NEON gateway instead of other model quotas', async () => {
+  const gw = await startMockGeminiServer()
+  try {
+    const registry = createDefaultAdapterRegistry()
+    for (const name of ['codex', 'acp', 'custom-cli', 'gemini', 'freehand', 'dsh']) {
+      const adapter = registry.create(name, {
+        baseUrl: gw.baseUrl,
+        apiKey: 'default-gemini-key',
+      })
+      assert.equal(adapter.mode, 'gateway', name + ' should default to gateway')
+      assert.equal(adapter.model, DEFAULT_GEMINI_MODEL, name + ' should default to gemini-neon-task')
+      const out = await adapter.executeTurn({ prompt: 'default ' + name, session: {} })
+      assert.equal(out.meta.mode, 'gateway')
+      assert.match(out.reply, /gemini-neon-task/)
+      assert.match(out.reply, new RegExp('default ' + name))
+    }
+    assert.equal(gw.requests.length, 6)
+    for (const req of gw.requests) {
+      assert.equal(req.body.model, DEFAULT_GEMINI_MODEL)
+      assert.equal(req.auth, 'Bearer default-gemini-key')
+    }
+  } finally {
     await gw.close()
   }
 })

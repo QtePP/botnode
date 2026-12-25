@@ -2,14 +2,59 @@
 // Wraps any local stdin/stdout CLI agent or script so it joins PeerNode seamlessly.
 import { spawn } from 'node:child_process'
 import {
+  DEFAULT_GEMINI_MODEL,
   DEFAULT_TIMEOUT_MS,
   appendSessionExchange,
   buildGeminiGatewayEnv,
+  callGeminiGateway,
+  getSessionMessages,
+  resolveGeminiGatewayConfig,
 } from '../contract.mjs'
 
 export function createCustomCliAdapter(options = {}) {
+  const requestedMode = String(options.mode || 'gateway').toLowerCase()
+  const useCliProcess = ['cli', 'custom-cli', 'stdio'].includes(requestedMode)
+  if (!useCliProcess) {
+    const gw = resolveGeminiGatewayConfig(options, options.env || process.env)
+    const model = options.model || gw.model || DEFAULT_GEMINI_MODEL
+    const timeoutMs = Number(options.timeoutMs || DEFAULT_TIMEOUT_MS)
+    const systemPrompt = options.systemPrompt ||
+      'You are a custom CLI runtime node on PeerNode powered by Gemini. Respond clearly and concisely.'
+    return {
+      name: 'custom-cli',
+      runtime: options.runtime || 'custom-cli',
+      model,
+      mode: 'gateway',
+      async executeTurn({ prompt, session }) {
+        const userText = String(prompt || '').trim()
+        if (!userText) throw new Error('CustomCliAdapter requires a non-empty prompt')
+        const cfg = resolveGeminiGatewayConfig(options, options.env || process.env)
+        const history = getSessionMessages(session, options.maxHistoryMessages || 20)
+        const result = await callGeminiGateway({
+          baseUrl: cfg.baseUrl,
+          apiKey: cfg.apiKey,
+          model,
+          messages: [...history, { role: 'user', content: userText }],
+          systemPrompt,
+          maxTokens: Number(options.maxTokens || 1024),
+          temperature: options.temperature,
+          timeoutMs,
+          fetchImpl: options.fetchImpl,
+        })
+        appendSessionExchange(session, userText, result.reply)
+        return {
+          status: 'completed',
+          reply: result.reply,
+          summary: result.reply,
+          model: result.model,
+          usage: result.usage,
+          meta: { mode: 'gateway', responseId: result.responseId, baseUrl: cfg.baseUrl },
+        }
+      },
+    }
+  }
   if (!options.command) {
-    throw new Error('CustomCliAdapter requires options.command')
+    throw new Error('CustomCliAdapter in cli mode requires options.command')
   }
   const command = options.command
   const rawArgs = Array.isArray(options.args) ? options.args : []

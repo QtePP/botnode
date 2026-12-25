@@ -138,7 +138,7 @@ export async function createRuntimeDaemon(config = {}) {
     const adapterName = String(nodeSpec.adapter || nodeSpec.runtime || 'gemini').toLowerCase()
     const runtime = String(nodeSpec.runtime || adapterName).trim()
     const name = String(nodeSpec.name || nodeSpec.displayName || slug).trim()
-    const model = nodeSpec.model || (['gemini', 'freehand', 'dsh'].includes(adapterName) ? DEFAULT_GEMINI_MODEL : undefined)
+    const model = nodeSpec.model || DEFAULT_GEMINI_MODEL
     const adapter = registry.create(adapterName, {
       ...(nodeSpec.adapterOptions || {}),
       runtime,

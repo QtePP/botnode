@@ -1,10 +1,16 @@
-// Codex RuntimeAdapter for PeerNode (wraps non-interactive `codex exec`).
+// Codex RuntimeAdapter for PeerNode.
+// Default mode is the user's Gemini NEON gateway (gemini-neon-task), so a Codex-runtime
+// node does not spend Codex or other paid quotas unless cli mode is explicitly requested.
+// Optional mode: 'cli' wraps non-interactive `codex exec`.
 import { spawn } from 'node:child_process'
 import {
+  DEFAULT_GEMINI_MODEL,
   DEFAULT_TIMEOUT_MS,
   appendSessionExchange,
   buildGeminiGatewayEnv,
+  callGeminiGateway,
   getSessionMessages,
+  resolveGeminiGatewayConfig,
 } from '../contract.mjs'
 
 function runCodexProcess(command, args, { cwd, env, timeoutMs, input } = {}) {
@@ -29,43 +35,86 @@ function runCodexProcess(command, args, { cwd, env, timeoutMs, input } = {}) {
 }
 
 export function createCodexAdapter(options = {}) {
+  const mode = String(options.mode || 'gateway').toLowerCase()
   const command = options.command || 'codex'
-  const model = options.model || process.env.CODEX_MODEL || 'gpt-5-codex'
+  const gw = resolveGeminiGatewayConfig(options, options.env || process.env)
+  const model = mode === 'cli'
+    ? (options.model || process.env.CODEX_MODEL || 'gpt-5-codex')
+    : (options.model || gw.model || DEFAULT_GEMINI_MODEL)
   const cwd = options.cwd || process.cwd()
-  const timeoutMs = Number(options.timeoutMs || 180_000)
+  const timeoutMs = Number(options.timeoutMs || (mode === 'cli' ? 180_000 : DEFAULT_TIMEOUT_MS))
+  const systemPrompt = options.systemPrompt ||
+    'You are a Codex runtime node on PeerNode powered by Gemini. Respond clearly and concisely.'
 
   return {
     name: 'codex',
     runtime: options.runtime || 'codex',
     model,
+    mode,
+    async health() {
+      const cfg = resolveGeminiGatewayConfig(options, options.env || process.env)
+      return {
+        ok: mode === 'cli' ? true : Boolean(cfg.apiKey),
+        adapter: 'codex',
+        runtime: options.runtime || 'codex',
+        mode,
+        model,
+        apiKeyConfigured: Boolean(cfg.apiKey),
+      }
+    },
     async executeTurn({ prompt, session }) {
       const userText = String(prompt || '').trim()
       if (!userText) throw new Error('CodexAdapter requires a non-empty prompt')
 
-      const history = getSessionMessages(session, 10)
-      const contextualPrompt = history.length > 0
-        ? history.map(m => `[${m.role}] ${m.content}`).join('\n') + `\n[user] ${userText}`
-        : userText
+      if (mode === 'cli') {
+        const history = getSessionMessages(session, 10)
+        const contextualPrompt = history.length > 0
+          ? history.map(m => `[${m.role}] ${m.content}`).join('\n') + `\n[user] ${userText}`
+          : userText
 
-      const env = buildGeminiGatewayEnv(process.env, options)
-      const args = Array.isArray(options.args)
-        ? options.args.map(a => (a === '{prompt}' ? contextualPrompt : a))
-        : ['exec', '--skip-git-repo-check', ...(model ? ['-m', model] : []), contextualPrompt]
+        const env = buildGeminiGatewayEnv(process.env, options)
+        const args = Array.isArray(options.args)
+          ? options.args.map(a => (a === '{prompt}' ? contextualPrompt : a))
+          : ['exec', '--skip-git-repo-check', ...(model ? ['-m', model] : []), contextualPrompt]
 
-      const { stdout } = await runCodexProcess(command, args, {
-        cwd,
-        env,
+        const { stdout } = await runCodexProcess(command, args, {
+          cwd,
+          env,
+          timeoutMs,
+          input: options.promptViaStdin ? contextualPrompt : undefined,
+        })
+
+        appendSessionExchange(session, userText, stdout)
+        return {
+          status: 'completed',
+          reply: stdout,
+          summary: stdout,
+          model,
+          meta: { mode: 'cli', command, cwd },
+        }
+      }
+
+      const cfg = resolveGeminiGatewayConfig(options, options.env || process.env)
+      const history = getSessionMessages(session, options.maxHistoryMessages || 20)
+      const result = await callGeminiGateway({
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model,
+        messages: [...history, { role: 'user', content: userText }],
+        systemPrompt,
+        maxTokens: Number(options.maxTokens || 1024),
+        temperature: options.temperature,
         timeoutMs,
-        input: options.promptViaStdin ? contextualPrompt : undefined,
+        fetchImpl: options.fetchImpl,
       })
-
-      appendSessionExchange(session, userText, stdout)
+      appendSessionExchange(session, userText, result.reply)
       return {
         status: 'completed',
-        reply: stdout,
-        summary: stdout,
-        model,
-        meta: { command, cwd },
+        reply: result.reply,
+        summary: result.reply,
+        model: result.model,
+        usage: result.usage,
+        meta: { mode: 'gateway', responseId: result.responseId, baseUrl: cfg.baseUrl },
       }
     },
   }
