@@ -1,13 +1,14 @@
 // Explicit host entry point. No automatic inference, approvals or outbound retries.
 import { peerEnv } from './lib/env.mjs'
 import { parseArgs } from 'node:util'
-import { pathToFileURL } from 'node:url'
 import { connect } from './web/client.js'
+import { isMainModule } from './lib/fs-security.mjs'
 import { loadIdentity } from './lib/key-file.mjs'
 import { openOrderDesk } from './lib/order-desk.mjs'
 import { createOrderRuntime } from './lib/order-runtime.mjs'
 import { parseOrder, uuid } from './lib/order-wire.mjs'
 import { check } from './lib/store.mjs'
+import { onShutdownSignals } from './lib/win-exec.mjs'
 
 const help = `node orders.mjs <action> --key FILE [--server http://127.0.0.1:3889]
   send      --to NODE --request-id ID [--channel ID] [--parent ID]   (JSON on stdin)
@@ -158,11 +159,12 @@ export async function orderCommand(args, { input = process.stdin, signal } = {})
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isMainModule(import.meta.url)) {
   const controller = new AbortController()
-  const stop = () => controller.abort()
-  process.once('SIGINT', stop)
-  process.once('SIGTERM', stop)
+  const offSignals = onShutdownSignals(() => {
+    offSignals()
+    controller.abort()
+  })
   orderCommand(process.argv.slice(2), { signal: controller.signal })
     .then((result) => {
       console.log(result.help || JSON.stringify(result))
@@ -173,4 +175,5 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       console.error(JSON.stringify({ error: code || 'order_failed', status: error.status || 1 }))
       process.exitCode = 1
     })
+    .finally(offSignals)
 }

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { peerEnv } from './lib/env.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { runCodexTurn } from './adapters/codex/turn.mjs'
+import { isMainModule } from './lib/fs-security.mjs'
 import { loadIdentity } from './lib/key-file.mjs'
 import { readPool, budgetGate } from './lib/pool.mjs'
 import { observeRuntime } from './lib/runtime.mjs'
+import { onShutdownSignals } from './lib/win-exec.mjs'
 import { connect } from './web/client.js'
 
 const help = `用法  node worker.mjs --key 节点文件 [--key 另一节点文件] (--allow 发送者ID | --allow-all) [--model 模型] [--once] [--retry]
@@ -195,21 +196,26 @@ async function main() {
   }
   const controller = new AbortController()
   const { signal } = controller
-  const stop = () => controller.abort()
-  process.once('SIGINT', stop)
-  process.once('SIGTERM', stop)
-  const server = values.server ?? peerEnv('PEER_NODE_SERVER') ?? 'http://127.0.0.1:3889'
-  const identities = await Promise.all(values.key.map(loadIdentity))
-  if (new Set(identities.map(item => item.id)).size !== identities.length) throw new Error('身份重复')
-  const clients = await Promise.all(identities.map(identity => connect(server, identity, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-  })))
-  const options = { allowedSenders: values.allow, once: values.once, retry: values.retry, model: values.model, signal }
-  const results = await Promise.all(clients.map((client, i) => listen(client, i + 1, options)))
-  if (values.once && results.some(r => r && !r.handled && r.status !== 'sleeping')) process.exitCode = 1
+  const offSignals = onShutdownSignals(() => {
+    offSignals()
+    controller.abort()
+  })
+  try {
+    const server = values.server ?? peerEnv('PEER_NODE_SERVER') ?? 'http://127.0.0.1:3889'
+    const identities = await Promise.all(values.key.map(loadIdentity))
+    if (new Set(identities.map(item => item.id)).size !== identities.length) throw new Error('身份重复')
+    const clients = await Promise.all(identities.map(identity => connect(server, identity, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    })))
+    const options = { allowedSenders: values.allow, once: values.once, retry: values.retry, model: values.model, signal }
+    const results = await Promise.all(clients.map((client, i) => listen(client, i + 1, options)))
+    if (values.once && results.some(r => r && !r.handled && r.status !== 'sleeping')) process.exitCode = 1
+  } finally {
+    offSignals()
+  }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   main().catch(() => {
     console.error('无法启动收件监听。请核对 --key、--allow、--model 和频道地址，或运行 node worker.mjs --help。')
     process.exitCode = 1

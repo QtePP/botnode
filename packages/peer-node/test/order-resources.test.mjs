@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import { openOrderDatabase } from '../lib/order-database.mjs'
+import { hardenWindowsAclSync } from '../lib/fs-security.mjs'
 import { atomic } from '../lib/store.mjs'
 import {
   installResources, configureResources, reserveResources, releaseResources,
@@ -229,6 +230,7 @@ test('reopening retains limits and unexpired holds, excludes quota data and pres
 
 test('eight order database workers respect the screen, container and inference limits in successive waves', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'bot-order-workers-'))
+  hardenWindowsAclSync(directory, { isDir: true })
   const db = openOrderDatabase(directory, { ...limits, inference: 8 })
   const root = new URL('../lib/', import.meta.url).href
   const script = `

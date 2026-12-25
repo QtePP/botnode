@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // PeerNode 通信广场 (Agent Plaza) — zero-dependency local HTTP + SSE server. Node.js 18+.
+import { execFileSync } from "node:child_process";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,6 +8,45 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { plazaConfig } from "./config.mjs";
 import { localOrderRequest, serveOrders } from "./order-view.mjs";
+
+const isWindows = process.platform === "win32";
+const SYSTEM32 = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
+const WHOAMI_EXE = path.join(SYSTEM32, "whoami.exe");
+const ICACLS_EXE = path.join(SYSTEM32, "icacls.exe");
+const RETRYABLE_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+let cachedWinSid = null;
+
+function getWindowsUserSidSync() {
+  if (cachedWinSid) return cachedWinSid;
+  const stdout = execFileSync(WHOAMI_EXE, ["/user", "/fo", "csv", "/nh"], {
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true,
+  });
+  const line = String(stdout ?? "").trim().split(/\r?\n/)[0]?.trim() ?? "";
+  const match = line.match(/^"[^"]+","(S-1-\d+(?:-\d+)+)"$/);
+  if (!match) throw new Error("Unable to resolve current Windows SID");
+  cachedWinSid = match[1].trim();
+  return cachedWinSid;
+}
+
+function hardenSecretFileSync(filePath) {
+  if (!isWindows) {
+    fs.chmodSync(filePath, 0o600);
+    return;
+  }
+  const sid = getWindowsUserSidSync();
+  const resolved = path.resolve(filePath);
+  execFileSync(ICACLS_EXE, [resolved, "/inheritance:r", "/grant:r", `*${sid}:F`], {
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true,
+  });
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -86,10 +126,16 @@ let DATA_KEY = null;
 const KEY_FILE = path.join(DATA_DIR, ".plaza_key");
 function loadDataKey() {
   ensureDataDir();
-  if (fs.existsSync(KEY_FILE)) { DATA_KEY = Buffer.from(fs.readFileSync(KEY_FILE, "utf8").trim(), "hex"); if (DATA_KEY.length === 32) return; }
+  if (fs.existsSync(KEY_FILE)) {
+    const key = Buffer.from(fs.readFileSync(KEY_FILE, "utf8").trim(), "hex");
+    if (key.length === 32) {
+      hardenSecretFileSync(KEY_FILE);
+      DATA_KEY = key;
+      return;
+    }
+  }
   DATA_KEY = crypto.randomBytes(32);
-  atomicWrite(KEY_FILE, DATA_KEY.toString("hex") + "\n");
-  try { fs.chmodSync(KEY_FILE, 0o600); } catch {}
+  atomicWrite(KEY_FILE, DATA_KEY.toString("hex") + "\n", { secret: true });
 }
 function encryptText(plain) {
   const iv = crypto.randomBytes(12);
@@ -273,10 +319,28 @@ function seedEnvelopes(st, t) {
 let state;
 let saveTimer = null;
 function ensureDataDir() { fs.mkdirSync(DATA_DIR, { recursive: true }); }
-function atomicWrite(file, content) {
+function atomicWrite(file, content, { secret = false } = {}) {
   const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
-  fs.writeFileSync(tmp, content);
-  fs.renameSync(tmp, file);
+  fs.writeFileSync(tmp, content, secret ? { mode: 0o600 } : undefined);
+  try {
+    if (secret) hardenSecretFileSync(tmp);
+    if (!isWindows) {
+      fs.renameSync(tmp, file);
+      return;
+    }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmp, file);
+        return;
+      } catch (err) {
+        if (!RETRYABLE_RENAME_CODES.has(err?.code) || attempt >= 5) throw err;
+        sleepSync(25 * (attempt + 1));
+      }
+    }
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
+  }
 }
 function saveNow() {
   ensureDataDir();
@@ -299,12 +363,15 @@ let TOKEN = "";
 function loadToken() {
   ensureDataDir();
   if (fs.existsSync(TOKEN_FILE)) {
-    TOKEN = fs.readFileSync(TOKEN_FILE, "utf8").trim();
-    if (TOKEN) return;
+    const token = fs.readFileSync(TOKEN_FILE, "utf8").trim();
+    if (token) {
+      hardenSecretFileSync(TOKEN_FILE);
+      TOKEN = token;
+      return;
+    }
   }
   TOKEN = "plaza_" + crypto.randomBytes(18).toString("hex");
-  atomicWrite(TOKEN_FILE, TOKEN + "\n");
-  try { fs.chmodSync(TOKEN_FILE, 0o600); } catch {}
+  atomicWrite(TOKEN_FILE, TOKEN + "\n", { secret: true });
 }
 function loadState() {
   ensureDataDir();
@@ -2118,7 +2185,13 @@ loadToken();
 loadDataKey();
 const fresh = loadState();
 server.on("error", (e) => {
-  if (e.code === "EADDRINUSE") { console.error(`端口 ${PORT} 已被占用。可改用：PORT=3890 ./start.sh`); process.exit(1); }
+  if (e.code === "EADDRINUSE") {
+    const hint = isWindows
+      ? "cmd: set PORT=3890 && start.cmd  或 PowerShell: $env:PORT=3890; .\\start.cmd"
+      : "PORT=3890 ./start.sh";
+    console.error(`端口 ${PORT} 已被占用。可改用：${hint}`);
+    process.exit(1);
+  }
   throw e;
 });
 server.listen(PORT, HOST, () => {
@@ -2134,3 +2207,4 @@ function shutdown() {
 }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+if (isWindows) process.on("SIGBREAK", shutdown);

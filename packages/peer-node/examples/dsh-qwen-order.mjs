@@ -67,10 +67,19 @@ async function run({ temp, http, model: apiModel, observation }) {
   const model = observation.model
   assert.equal(observation.apiModelMatchesBlob, true)
   assert.equal(observation.modelPathMatched, true)
+  const winEnv = process.platform === 'win32'
+    ? Object.fromEntries(
+        ['SystemRoot', 'PATH', 'ComSpec', 'PATHEXT', 'LOCALAPPDATA', 'APPDATA']
+          .filter((key) => process.env[key])
+          .map((key) => [key, process.env[key]])
+      )
+    : {}
   process.env = {
     PATH: '/usr/bin:/bin',
+    ...winEnv,
     HOME: temp,
     TMPDIR: temp,
+    ...(process.platform === 'win32' ? { USERPROFILE: temp, TEMP: temp, TMP: temp } : {}),
     DSH_HOME: join(temp, 'dsh'),
     DO_NOT_TRACK: '1',
   }

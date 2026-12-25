@@ -161,8 +161,16 @@ test('native DSH dispatcher and job registry read signed headers during an isola
     output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
     async execute() {
       const id = ctx.jobs.start({ kind: 'bash', label: 'SYNTHETIC_COMMAND', owner, run: handle => {
+        const childEnv = process.platform === 'win32'
+          ? {
+              SystemRoot: process.env.SystemRoot || 'C:\\Windows',
+              USERPROFILE: process.env.USERPROFILE || '',
+              TEMP: process.env.TEMP || '',
+              TMP: process.env.TMP || '',
+            }
+          : {}
         const child = spawn(process.execPath, ['-e', 'process.stdout.write("SYNTHETIC_OUTPUT"); setTimeout(() => {}, 120)'],
-          { env: {}, stdio: ['ignore', 'pipe', 'ignore'] })
+          { env: childEnv, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
         running = true
         child.stdout.on('data', bytes => handle.append(bytes.toString()))
         const done = new Promise(resolve => child.on('close', () => { running = false; resolve({ status: 'completed' }) }))

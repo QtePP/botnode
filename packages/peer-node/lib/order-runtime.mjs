@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runCodexTurn } from '../adapters/codex/turn.mjs'
+import { rmWithRetry } from './fs-security.mjs'
 import { assertHandbook } from './order-knowledge.mjs'
 import { budgetGate, readPool } from './pool.mjs'
 
@@ -197,7 +198,7 @@ export function createOrderRuntime({
       stepsOpen = false
       let cleanupFailed = false
       if (workspaceDir) {
-        try { await rm(workspaceDir, { recursive: true, force: true }) }
+        try { await rmWithRetry(workspaceDir, { recursive: true, force: true }) }
         catch { cleanupFailed = true }
       }
       // Failed or cancelled turns may have spent quota too. A failed refresh

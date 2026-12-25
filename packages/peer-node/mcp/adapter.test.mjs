@@ -19,14 +19,22 @@ const adapter = fileURLToPath(new URL('server.mjs', import.meta.url))
 
 async function setup(t, kind = 'bot') {
   const directory = await mkdtemp(join(tmpdir(), 'peer-node-mcp-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const relay = await createRelay({ directory: ':memory:', port: 0 })
   t.after(() => relay.close())
   const key = join(directory, 'participant.json')
-  const env = { PEER_NODE_SERVER: relay.url, PEER_NODE_KEY: key }
+  const winEnv = process.platform === 'win32'
+    ? {
+        SystemRoot: process.env.SystemRoot || 'C:\\Windows',
+        USERPROFILE: process.env.USERPROFILE || tmpdir(),
+        TEMP: process.env.TEMP || tmpdir(),
+        TMP: process.env.TMP || tmpdir(),
+      }
+    : {}
+  const env = { ...winEnv, PEER_NODE_SERVER: relay.url, PEER_NODE_KEY: key }
   const target = ['--server', relay.url, '--key', key]
-  await exec(process.execPath, [cli, 'join', ...target, '--origin', '临时工作区', '--name', '问询者', '--kind', kind], { env })
-  await exec(process.execPath, [cli, 'offline', ...target], { env })
+  await exec(process.execPath, [cli, 'join', ...target, '--origin', '临时工作区', '--name', '问询者', '--kind', kind], { env, windowsHide: true })
+  await exec(process.execPath, [cli, 'offline', ...target], { env, windowsHide: true })
   const owner = JSON.parse(await readFile(key, 'utf8'))
   const expert = await connect(relay.url, await createIdentity())
   await expert.join({ name: '视觉节点', origin: '演练云端', kind: 'bot', env: 'cloud', tools: ['抽帧'] })
@@ -600,7 +608,7 @@ test('MCP refreshes the configured synthetic host pool on self and real wake onl
 test('adapter refuses missing, symlinked and overexposed keys without printing file contents or paths', async t => {
   const { key, env } = await setup(t)
   async function reject(path) {
-    const options = { env: { ...env, PEER_NODE_KEY: path }, timeout: 5000 }
+    const options = { env: { ...env, PEER_NODE_KEY: path }, timeout: 5000, windowsHide: true }
     await assert.rejects(exec(process.execPath, [adapter], options), error => {
       assert.equal(error.code, 1)
       assert.equal(error.stdout, '')

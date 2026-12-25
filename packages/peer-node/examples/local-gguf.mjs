@@ -1,13 +1,16 @@
 // This inference server uses a private socket, independent of any running Ollama service.
 import { peerEnv } from '../lib/env.mjs'
 import assert from 'node:assert/strict'
-import { createReadStream, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { createReadStream, mkdtempSync, readFileSync, statSync } from 'node:fs'
 import { request } from 'node:http'
+import { createServer } from 'node:net'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
-import { join, basename, isAbsolute } from 'node:path'
+import { join, basename, isAbsolute, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { isWindows, rmWithRetry } from '../lib/fs-security.mjs'
+import { killProcessTree } from '../lib/win-exec.mjs'
 
 export async function withGGUF(run) {
   const executable = peerEnv('PEER_NODE_LLAMA_SERVER')
@@ -23,15 +26,35 @@ export async function withGGUF(run) {
   const sum = createHash('sha256')
   for await (const chunk of createReadStream(modelFile)) sum.update(chunk)
   assert.equal('sha256:' + sum.digest('hex'), layer.digest)
-  assert.ok(process.platform !== 'win32', 'this local example needs a Unix domain socket')
   const temp = mkdtempSync(join(tmpdir(), 'bn35-'))
-  const socketPath = join(temp, 'svc.sock')
+  let socketPath = null
+  let port = null
+  if (isWindows) {
+    const probe = createServer()
+    await new Promise((resolveListen, rejectListen) => {
+      probe.once('error', rejectListen)
+      probe.listen(0, '127.0.0.1', resolveListen)
+    })
+    port = probe.address().port
+    await new Promise((resolveClose) => probe.close(resolveClose))
+  } else {
+    socketPath = join(temp, 'svc.sock')
+  }
+  const winEnv = isWindows
+    ? Object.fromEntries(
+        ['SystemRoot', 'PATH', 'ComSpec', 'PATHEXT', 'LOCALAPPDATA', 'APPDATA']
+          .filter((key) => process.env[key])
+          .map((key) => [key, process.env[key]])
+      )
+    : {}
+  const serverEnv = isWindows
+    ? { ...winEnv, HOME: temp, TMPDIR: temp, USERPROFILE: temp, TEMP: temp, TMP: temp, LANG: 'en_US.UTF-8' }
+    : { HOME: temp, TMPDIR: temp, PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' }
   const server = spawn(
     executable,
     [
       '--offline',
-      '--host',
-      socketPath,
+      ...(isWindows ? ['--host', '127.0.0.1', '--port', String(port)] : ['--host', socketPath]),
       '--model',
       modelFile,
       '--ctx-size',
@@ -51,8 +74,9 @@ export async function withGGUF(run) {
     ],
     {
       cwd: temp,
-      env: { HOME: temp, TMPDIR: temp, PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' },
+      env: serverEnv,
       stdio: 'ignore',
+      windowsHide: true,
     }
   )
   let startupFailure = false
@@ -67,7 +91,7 @@ export async function withGGUF(run) {
     new Promise((resolve, reject) => {
       const req = request(
         {
-          socketPath,
+          ...(isWindows ? { hostname: '127.0.0.1', port } : { socketPath }),
           path,
           agent: false,
           method: body ? 'POST' : 'GET',
@@ -112,18 +136,24 @@ export async function withGGUF(run) {
     if (!ready) {
       throw Error('Local server did not start. Check the executable, supported flags and socket path length.')
     }
-    assert.ok(statSync(socketPath).isSocket())
+    if (!isWindows) assert.ok(statSync(socketPath).isSocket())
     const served = (await http('/v1/models')).data
     assert.equal(served.length, 1)
     const model = served[0].id
     const props = await http('/props')
     const slotInfo = await http('/slots')
     const meta = served[0].meta
+    const samePath = (a, b) => {
+      if (!a || !b) return false
+      const na = resolve(a)
+      const nb = resolve(b)
+      return isWindows ? na.toLowerCase() === nb.toLowerCase() : na === nb
+    }
     const observation = {
       model: basename(model),
       modelTag: 'qwen2.5:3b',
       digest: layer.digest,
-      modelPathMatched: props.model_path === modelFile,
+      modelPathMatched: samePath(props.model_path, modelFile),
       apiModelMatchesBlob: basename(model) === basename(modelFile),
       parameters: meta?.n_params ?? null,
       slots: slotInfo.length,
@@ -137,10 +167,10 @@ export async function withGGUF(run) {
   } finally {
     if (server.exitCode === null && server.signalCode === null) server.kill('SIGTERM')
     const timer = setTimeout(() => {
-      if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL')
+      if (server.exitCode === null && server.signalCode === null) killProcessTree(server)
     }, 3000)
     await closed
     clearTimeout(timer)
-    rmSync(temp, { recursive: true, force: true })
+    await rmWithRetry(temp, { recursive: true, force: true })
   }
 }

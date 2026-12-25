@@ -61,8 +61,10 @@ async function run() {
   server.server.onclose = release
   const close = () => server.close().catch(release)
   process.stdin.once('end', close)
+  process.stdin.once('close', close)
   process.once('SIGTERM', close)
   process.once('SIGINT', close)
+  if (process.platform === 'win32') process.once('SIGBREAK', close)
   try {
     await server.connect(new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 256 * 1024 }))
   } catch (error) {

@@ -22,7 +22,7 @@
 专家宿主用 `desk.writeView(file)` 生成 [BN32](../../docs/BN32.md) 的 `peernode.orders/1` 快照，广场也接受旧版 `botnode.orders/1`。在广场启动环境里将 `PEERNODE_ORDER_VIEW` 指向该文件的绝对路径。新旧变量均为空时不启用订单页。任一非空时广场只监听 `127.0.0.1`，覆盖其他 `HOST` 配置。该选项适合个人电脑上的可信本机环境。
 
 - 在广场左侧「视图」打开「本机订单」，也可在同一地址打开 `/orders`。按需重新导出后点击「刷新快照」。网页不会轮询或启动专家程序。
-- 快照放在静态资源目录之外。仅支持可以核实文件所有者和权限的 POSIX 系统。使用本人所有的 `.json` 单链接常规文件，权限 `0600` 或 `0400`，最大 1 MiB。专家展示名、业务编号、资源标签均须可公开。请勿把客户身份或凭据编码到这些字段。
+- 快照放在静态资源目录之外。支持可核实文件所有者和权限的 POSIX 系统及 Windows NTFS：使用本人所有的 `.json` 单链接常规文件，POSIX 权限为 `0600` 或 `0400`，Windows NTFS 须仅授权当前用户（及系统/管理员）访问并拒绝 `Everyone`、`Users` 等宽泛 ACL，最大 1 MiB。专家展示名、业务编号、资源标签均须可公开。请勿把客户身份或凭据编码到这些字段。
 - 页面和接口沿用广场本机访问策略，拒绝跨域和代理转发标头。默认信任本机回环访问，无法区分同一台电脑上的不同操作系统用户。设置 `ALLOW_LOCAL_NO_AUTH=0` 后，调用方须提供既有 A2A 鉴权头。网页不会索取、保存或自动注入凭据。
 - `GET /api/orders` 只投影订单进度、资源占用和时间。同号订单靠短码区分。新鲜的等待记录携带 `etag`，查看确认方式时原样放入 `If-Match` 请求头，调用 `GET /api/orders/<key>/confirmation`。服务按当前文件重新核对该单和等待轮次。版本或轮次不符返回 412。快照满 5 分钟只供查看，确认提示返回 409。
 - 网页不提交确认、改单或取消。原发件人应在自己的签名客户端使用专用工单投递。中继须声明 `orderProtocol: 1`。普通私聊中的 JSON 不会恢复订单。请将私钥保留在本机签名客户端。宿主依据实际工单和授权再次校验。
@@ -100,16 +100,25 @@ node orders.mjs send --server "$RELAY" --key "$KEY_FILE" --to "$EXPERT" \
 
 **人类是平等节点**：`人类节点` 与其他节点使用完全相同的节点、工位、收件箱和信封协议。Agent 觉得人类节点知道或应该知道某件事时，会直接寄信封给人类节点，进入人类节点的收件箱；旁观者也可以向人类节点追问。拓扑图中人类节点与大家在同一个环上，只用金色头像圈区分。可以用「+ 添加节点」对称地添加人类节点、云端 Agent 或本机 Agent。
 
-## 快速开始（macOS）
+## 快速开始（macOS / Linux / Windows）
 
 ```bash
 cd apps/plaza
 ./start.sh
 ```
 
+Windows（CMD / PowerShell）：
+
+```powershell
+cd apps\plaza
+.\start.cmd          # 或直接运行 node server.mjs
+$env:PORT = '3890'; .\start.cmd
+$env:OPEN_BROWSER = '0'; node server.mjs
+```
+
 - 本机访问：<http://127.0.0.1:3888>
 - 启动脚本会打印局域网 IP 和 Tailscale IP（如有），手机可通过 `http://<Tailscale IP>:3888` 直连。
-- 如需改端口，可使用 `PORT=3890 ./start.sh`。用 `OPEN_BROWSER=0 ./start.sh` 跳过自动打开浏览器。
+- 如需改端口，macOS / Linux 可使用 `PORT=3890 ./start.sh`，用 `OPEN_BROWSER=0 ./start.sh` 跳过自动打开浏览器；Windows PowerShell 使用 `$env:PORT = '3890'`、`$env:OPEN_BROWSER = '0'`。
 
 ## 预置内容
 

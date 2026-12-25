@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { peerEnv } from './lib/env.mjs'
+import { hardenWindowsAcl, isWindows } from './lib/fs-security.mjs'
 import { loadIdentity, readPrivate } from './lib/key-file.mjs'
 import { observeRuntime } from './lib/runtime.mjs'
+import { onShutdownSignals } from './lib/win-exec.mjs'
 import { link, lstat, mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -172,6 +174,7 @@ async function savePrivate(file, data) {
   try {
     await handle.writeFile(typeof data === 'string' ? data : JSON.stringify(data))
     await handle.sync()
+    if (isWindows) await hardenWindowsAcl(tmp)
     await link(tmp, file)
   } finally {
     await handle.close()
@@ -240,7 +243,14 @@ async function spawnChild(client, url, { out, funded = false, resume, ...profile
       if (error.code === 'EEXIST') throw Error('注册进行中。继续上次未完成的注册请加 --resume')
       throw error
     })
+    let closed = false
+    const closeHandle = async () => {
+      if (closed) return
+      closed = true
+      await handle.close()
+    }
     try {
+      if (isWindows) await hardenWindowsAcl(pending)
       const exists = await lstat(file).catch(error => {
         if (error.code !== 'ENOENT') throw error
       })
@@ -251,10 +261,11 @@ async function spawnChild(client, url, { out, funded = false, resume, ...profile
       await handle.sync()
       await savePrivate(file, child)
     } catch (error) {
+      await closeHandle()
       await unlink(pending)
       throw error
     } finally {
-      await handle.close()
+      await closeHandle()
     }
   }
   // Keep the same child and reservation if the reply is lost or registration is rejected.
@@ -328,9 +339,10 @@ async function inbox(client, id, args, options) {
 
 async function watch(client, id, { author, view = author ? 'all' : 'inbox', after = 0, channel }) {
   const controller = new AbortController()
-  const stop = () => controller.abort()
-  process.once('SIGINT', stop)
-  process.once('SIGTERM', stop)
+  const offSignals = onShutdownSignals(() => {
+    offSignals()
+    controller.abort()
+  })
   let nextHeartbeat = 0
   try {
     while (!controller.signal.aborted) {
@@ -352,6 +364,7 @@ async function watch(client, id, { author, view = author ? 'all' : 'inbox', afte
   } catch (error) {
     if (!controller.signal.aborted) throw error
   } finally {
+    offSignals()
     await client.call({ op: 'presence', status: 'offline' }, { signal: AbortSignal.timeout(3000) })
   }
 }

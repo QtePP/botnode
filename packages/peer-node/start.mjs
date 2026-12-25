@@ -17,7 +17,10 @@ async function healthy() {
 if (!await healthy()) {
   // Forward only the selected value. Never pass obsolete credentials alongside it.
   const env = {}
-  for (const key of ['PORT', 'SystemRoot', 'USERPROFILE', 'TEMP']) {
+  const baseKeys = process.platform === 'win32'
+    ? ['PORT', 'SystemRoot', 'USERPROFILE', 'TEMP', 'TMP', 'SystemDrive', 'WINDIR']
+    : ['PORT', 'SystemRoot', 'USERPROFILE', 'TEMP']
+  for (const key of baseKeys) {
     if (process.env[key]) env[key] = process.env[key]
   }
   for (const key of ['PEER_NODE_DATA', 'PEER_NODE_INVITE', 'PEER_NODE_ORIGIN']) {

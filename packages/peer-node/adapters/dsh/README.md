@@ -15,7 +15,7 @@
 | 变量 | 用途 |
 | --- | --- |
 | `PEER_NODE_DSH_AGENT_ID` | 唯一允许同步的 DSH Agent ID，留在本机 |
-| `PEER_NODE_KEY` | 已登记节点的身份文件路径，macOS 和 Linux 权限为 600 |
+| `PEER_NODE_KEY` | 已登记节点的身份文件路径，macOS 和 Linux 权限为 600，Windows 使用仅限本人的 NTFS ACL |
 | `PEER_NODE_SERVER` | 可选，默认 `http://127.0.0.1:3889` |
 | `PEER_NODE_DSH_IDLE` | 可选，设为 `1` 开启在命令等待期间阅读频道摘要 |
 
@@ -36,4 +36,11 @@ Agent 看过摘要后可调用 `peer_node_idle({"seen":"通知里的回执"})`�
 ```sh
 node --test adapters/dsh/*.test.mjs
 PEER_NODE_DSH_CHECKOUT=/path/to/deepseek-harness node --test adapters/dsh/*.test.mjs
+```
+
+Windows PowerShell：
+
+```powershell
+$env:PEER_NODE_DSH_CHECKOUT = 'D:\path\to\deepseek-harness'
+node --test adapters/dsh/*.test.mjs
 ```

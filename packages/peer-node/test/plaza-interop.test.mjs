@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { hardenWindowsAcl, isWindows, rmWithRetry } from '../lib/fs-security.mjs'
 import { createRelay } from '../lib/http.mjs'
 import { connect } from '../web/client.js'
 import { createIdentity } from '../web/identity.js'
@@ -27,6 +28,7 @@ async function startPlaza(dir, identity, target, remote) {
   await new Promise(resolve => probe.close(resolve))
   const key = join(dir, 'bridge.json')
   await writeFile(key, JSON.stringify(identity), { mode: 0o600 })
+  if (isWindows) await hardenWindowsAcl(key)
   await mkdir(join(dir, 'lib'))
   await mkdir(join(dir, 'web'))
   for (const file of ['lib/key-file.mjs', 'web/client.js']) {
@@ -37,11 +39,17 @@ async function startPlaza(dir, identity, target, remote) {
   await writeFile(join(dir, 'lib/usage.mjs'), "export function codexQuota() { throw Error('unexpected fallback') }")
   await writeFile(join(dir, 'lib/pool.mjs'), "export const readPool = () => ({status:'unknown',scope:'isolated-test'})")
   const child = spawn(process.execPath, [entry], {
-    cwd: dir, stdio: ['ignore', 'pipe', 'ignore'],
+    cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
     env: {
       HOST: '127.0.0.1', PORT: String(port), DATA_DIR: join(dir, 'data'),
       PEERNODE_3889_DIR: dir, PEERNODE_3889_IDENTITY: key,
       PEERNODE_3889_URL: remote, PEERNODE_3889_CODEX_ID: target,
+      ...(isWindows ? {
+        SystemRoot: process.env.SystemRoot || 'C:\\Windows',
+        USERPROFILE: process.env.USERPROFILE || dir,
+        TEMP: process.env.TEMP || tmpdir(),
+        TMP: process.env.TMP || tmpdir(),
+      } : {}),
     },
   })
   const exited = once(child, 'close')
@@ -74,7 +82,7 @@ async function setup(t) {
   t.after(async () => {
     await plaza?.stop()
     await relay?.close()
-    await rm(dir, { recursive: true, force: true })
+    await rmWithRetry(dir, { recursive: true, force: true })
   })
   relay = await createRelay({ directory: ':memory:', port: 0 })
   const identity = await createIdentity()

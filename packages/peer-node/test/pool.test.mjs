@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { budgetGate, readPool } from '../lib/pool.mjs'
+import { hardenWindowsAclSync } from '../lib/fs-security.mjs'
 
 const run = promisify(execFile)
 const start = 1_800_000_000_000
@@ -16,6 +17,7 @@ const sample = (remaining, measuredAt = start, resetsAt = null) => ({
 
 function temp(t) {
   const directory = mkdtempSync(join(tmpdir(), 'bot-pool-'))
+  hardenWindowsAclSync(directory, { isDir: true })
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   return directory
 }

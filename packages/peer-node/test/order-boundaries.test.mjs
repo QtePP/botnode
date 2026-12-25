@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { openOrderDesk } from '../lib/order-desk.mjs'
+import { hardenWindowsAclSync } from '../lib/fs-security.mjs'
 import { createIdentity, publicIdentity, seal, unseal } from '../web/identity.js'
 
 const now = 1_800_000_000_000
@@ -19,6 +20,7 @@ const lesson = { condition: 'unclear_dimensions', action: 'confirm_dimensions' }
 // order transactions, protected input, checkpoints, results and handbook.
 async function fixture(t, clock = () => now) {
   const directory = mkdtempSync(join(tmpdir(), 'bot-order-boundaries-'))
+  hardenWindowsAclSync(directory, { isDir: true })
   let desk
   t.after(() => {
     desk?.close()

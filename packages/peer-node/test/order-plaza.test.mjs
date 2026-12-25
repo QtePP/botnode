@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises'
@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { hardenWindowsAcl, isWindows, rmWithRetry } from '../lib/fs-security.mjs'
 import { createRelay } from '../lib/http.mjs'
 import { openOrderDesk } from '../lib/order-desk.mjs'
 import { orderCommand } from '../orders.mjs'
@@ -44,11 +45,14 @@ async function plaza(t, { enabled = true, strict = false } = {}) {
   t.after(async () => {
     if (child?.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
     await exited
-    await rm(dir, { recursive: true, force: true })
+    await rmWithRetry(dir, { recursive: true, force: true })
   })
   await mkdir(data)
   await writeFile(join(data, '.a2a_token'), token, { mode: 0o600 })
-  const save = snapshot => writeFile(file, JSON.stringify(snapshot), { mode: 0o600 })
+  const save = async snapshot => {
+    await writeFile(file, JSON.stringify(snapshot), { mode: 0o600 })
+    if (isWindows) await hardenWindowsAcl(file)
+  }
   const initial = fixture()
   await save(initial)
 
@@ -58,9 +62,15 @@ async function plaza(t, { enabled = true, strict = false } = {}) {
   await new Promise(resolve => probe.close(resolve))
   const base = 'http://127.0.0.1:' + port
   child = spawn(process.execPath, [entry], {
-    cwd: dir, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     env: {
       HOME: dir, HOST: '127.0.0.1', PORT: String(port), DATA_DIR: data, ALLOW_LOCAL_NO_AUTH: strict ? '0' : '1',
+      ...(isWindows ? {
+        USERPROFILE: process.env.USERPROFILE || dir,
+        SystemRoot: process.env.SystemRoot || 'C:\\Windows',
+        TEMP: process.env.TEMP || tmpdir(),
+        TMP: process.env.TMP || tmpdir(),
+      } : {}),
       ...(enabled ? { PEERNODE_ORDER_VIEW: file } : {}),
     },
   })
@@ -227,6 +237,7 @@ test('the guide resumes A by dedicated signed order only, with no duplicate chat
   // Reuse only the public guide fields in the local CLI. The test identity stays outside Plaza.
   const keyFile = file + '.fixture-key'
   await writeFile(keyFile, JSON.stringify(customerIdentity), { mode: 0o600 })
+  if (isWindows) await hardenWindowsAcl(keyFile)
   const requestId = randomUUID()
   const confirm = () => orderCommand(['send', '--server', relay.url, '--key', keyFile,
     '--to', expert.id, '--channel', 'plaza', '--request-id', requestId], { input: Readable.from([text]) })
@@ -262,15 +273,32 @@ test('malformed data, loose permissions, symlinks and oversized snapshots fail c
   await writeFile(file, Buffer.alloc(1024 * 1024 + 1))
   await refused()
   await save(initial)
-  await chmod(file, 0o644)
-  await refused()
-  await chmod(file, 0o400)
-  await get('/api/orders')
+  if (isWindows) {
+    const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
+    execFileSync(icacls, [file, '/grant', '*S-1-1-0:R'], { shell: false, windowsHide: true })
+    await refused()
+    execFileSync(icacls, [file, '/remove:g', '*S-1-1-0'], { shell: false, windowsHide: true })
+    await hardenWindowsAcl(file)
+    await get('/api/orders')
+  } else {
+    await chmod(file, 0o644)
+    await refused()
+    await chmod(file, 0o400)
+    await get('/api/orders')
+  }
   const alias = file + '.link'
   await link(file, alias)
   await refused()
   await unlink(file)
-  await symlink(alias, file)
+  try {
+    await symlink(alias, file)
+  } catch (err) {
+    if (isWindows && err?.code === 'EPERM') {
+      await refused()
+      return
+    }
+    throw err
+  }
   await refused()
   await unlink(file)
   await refused()

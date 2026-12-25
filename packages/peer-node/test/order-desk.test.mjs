@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { openRelay } from '../lib/relay.mjs'
 import { openOrderDesk } from '../lib/order-desk.mjs'
+import { hardenWindowsAclSync } from '../lib/fs-security.mjs'
 import { createIdentity } from '../web/identity.js'
 import { connect } from '../web/client.js'
 
@@ -13,6 +14,7 @@ before(async()=>{people=await Promise.all([createIdentity(),createIdentity(),cre
 async function setup(t) {
   let now=Date.now(),desk
   const directory=mkdtempSync(join(tmpdir(),'order-contract-'))
+  hardenWindowsAclSync(directory,{isDir:true})
   const relay=openRelay({directory})
   t.after(()=>{desk?.close();relay.close();rmSync(directory,{force:true,recursive:true})})
   const base='https://orders.invalid'

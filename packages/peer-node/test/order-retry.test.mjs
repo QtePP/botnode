@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { openOrderDesk } from '../lib/order-desk.mjs'
+import { hardenWindowsAclSync } from '../lib/fs-security.mjs'
 import { openRelay } from '../lib/relay.mjs'
 import { connect } from '../web/client.js'
 import { createIdentity } from '../web/identity.js'
@@ -14,6 +15,7 @@ const text = JSON.stringify(order)
 
 async function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'bot-order-retry-'))
+  hardenWindowsAclSync(directory, { isDir: true })
   const relay = openRelay({ directory: ':memory:' })
   const desks = []
   const closeDesks = () => { while (desks.length) desks.pop().close() }

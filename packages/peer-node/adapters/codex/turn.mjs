@@ -1,11 +1,15 @@
-import childProcess from 'node:child_process'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { rmWithRetry } from '../../lib/fs-security.mjs'
+import { WIN_ENV_KEYS, killProcessTree, spawnCommand } from '../../lib/win-exec.mjs'
 
-const executable = process.platform === 'darwin'
-  ? '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
-  : 'codex'
+function defaultExecutable() {
+  return process.env.PEER_NODE_CODEX_BINARY?.trim()
+    || (process.platform === 'darwin'
+      ? '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
+      : 'codex')
+}
 const disabled = [
   'shell_tool', 'unified_exec', 'multi_agent', 'multi_agent_v2', 'apps', 'plugins', 'hooks',
   'browser_use', 'browser_use_external', 'computer_use', 'code_mode', 'image_generation',
@@ -109,10 +113,12 @@ function readEvents() {
 }
 
 function execute(args, cwd, input, signal, timeoutMs) {
-  const env = Object.fromEntries(['HOME', 'PATH', 'TMPDIR', 'USERPROFILE', 'SystemRoot', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP']
-    .filter(key => process.env[key]).map(key => [key, process.env[key]]))
+  const keys = process.platform === 'win32'
+    ? ['HOME', 'PATH', 'TMPDIR', 'CODEX_HOME', ...WIN_ENV_KEYS]
+    : ['HOME', 'PATH', 'TMPDIR']
+  const env = Object.fromEntries(keys.filter(key => process.env[key]).map(key => [key, process.env[key]]))
   return new Promise((resolve, reject) => {
-    const child = childProcess.spawn(executable, args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+    const child = spawnCommand(defaultExecutable(), args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
     const events = readEvents()
     let pending = ''
     let total = 0
@@ -121,8 +127,12 @@ function execute(args, cwd, input, signal, timeoutMs) {
     function stop(error) {
       if (failure) return
       failure = error
-      child.kill('SIGTERM')
-      force = setTimeout(() => child.kill('SIGKILL'), 1000)
+      if (process.platform === 'win32') {
+        killProcessTree(child)
+      } else {
+        child.kill('SIGTERM')
+        force = setTimeout(() => killProcessTree(child), 1000)
+      }
     }
     const onAbort = () => stop(new Error('Codex 执行已取消'))
     const timer = setTimeout(() => stop(new Error('Codex 本轮执行超时')), timeoutMs)
@@ -176,6 +186,6 @@ export async function runCodexTurn({ checkpoint, messages, model, signal, timeou
     ]
     return await execute(args, cwd, input, signal, timeoutMs)
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    await rmWithRetry(dir, { recursive: true, force: true })
   }
 }

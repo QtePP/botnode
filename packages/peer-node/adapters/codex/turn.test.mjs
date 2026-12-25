@@ -57,7 +57,8 @@ test('isolates process, sends whitelisted data on stdin and requires a final ans
   assert.deepEqual(result, { ...answer, sessionId: 't1', model: null, usage: { input_tokens: 36, output_tokens: 9 } })
   const [call] = calls
   assert.equal(calls.length, 1)
-  assert.equal(call.args[0], 'exec')
+  const execIndex = call.args.indexOf('exec')
+  assert.ok(execIndex === 0 || (process.platform === 'win32' && execIndex > 0))
   assert.equal(call.args.at(-1), '-')
   assert.equal(call.args[call.args.indexOf('--sandbox') + 1], 'read-only')
   assert.equal(call.args[call.args.indexOf('--web-search') + 1], 'disabled')

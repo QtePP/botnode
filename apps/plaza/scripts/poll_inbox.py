@@ -23,7 +23,14 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
 def load_token():
@@ -45,7 +52,9 @@ def request(base, path, token, method="GET", body=None, timeout=10):
     req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    opener = _NO_PROXY_OPENER.open if host in _LOOPBACK_HOSTS else urllib.request.urlopen
+    with opener(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -71,7 +80,7 @@ def probe_environment():
     import platform
     import shutil
     import socket
-    candidates = ["codex", "dsh", "node", "python3", "git", "npm", "pnpm", "uv", "docker"]
+    candidates = ["codex", "dsh", "node", "python3", "python", "py", "git", "npm", "pnpm", "uv", "docker"]
     cli = [c for c in candidates if shutil.which(c)]
     return {
         "hostname": socket.gethostname(),

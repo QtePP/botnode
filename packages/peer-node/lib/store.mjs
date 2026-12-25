@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { assertNotSymlinkSync, hardenWindowsAclSync, isWindows } from './fs-security.mjs'
 
 export class RequestError extends Error {
   constructor(message, status = 400) {
@@ -34,7 +35,11 @@ export function page({ after, before, limit = 100 }) {
 
 export function openStore(directory) {
   const memory = directory === ':memory:'
-  if (!memory) mkdirSync(directory, { recursive: true, mode: 0o700 })
+  if (!memory) {
+    const dirBefore = assertNotSymlinkSync(directory, { allowMissing: true, expectDir: true })
+    const createdDir = !dirBefore && Boolean(mkdirSync(directory, { recursive: true, mode: 0o700 }))
+    if (isWindows && createdDir) hardenWindowsAclSync(directory, { isDir: true })
+  }
   const db = new DatabaseSync(memory ? ':memory:' : join(directory, 'relay.sqlite'))
   db.exec(`
     PRAGMA busy_timeout=4000;

@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import * as adapter from './index.js'
 import { connect } from '../../web/client.js'
 import { createIdentity } from '../../web/identity.js'
+import { hardenWindowsAcl } from '../../lib/fs-security.mjs'
 import { openRelay } from '../../lib/relay.mjs'
 
 function environment(t, values = {}) {
@@ -85,6 +86,7 @@ async function checkBinding(t, profile) {
   const keyFile = join(directory, 'own.json')
   const identity = await createIdentity()
   await writeFile(keyFile, JSON.stringify(identity), { mode: 0o600 })
+  await hardenWindowsAcl(keyFile)
   const base = 'http://127.0.0.1:3889'
   const current = { PEER_NODE_SERVER: base, PEER_NODE_KEY: keyFile, PEER_NODE_DSH_AGENT_ID: 'synthetic-owner' }
   const legacy = {

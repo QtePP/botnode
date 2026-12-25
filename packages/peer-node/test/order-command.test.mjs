@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { hardenWindowsAcl } from '../lib/fs-security.mjs'
 import { createRelay } from '../lib/http.mjs'
 import { openOrderDesk } from '../lib/order-desk.mjs'
 import { createIdentity } from '../web/identity.js'
@@ -20,7 +21,9 @@ test('separate CLI invocations reopen the same protected orders without a reside
   t.after(async()=>{await relay.close();await rm(dir,{recursive:true,force:true})})
   const keys=await Promise.all([createIdentity(),createIdentity()])
   const actors=await Promise.all(keys.map(async (k,i)=>{
-    await writeFile(join(dir,i+'.json'),JSON.stringify(k),{mode:0o600})
+    const keyFile=join(dir,i+'.json')
+    await writeFile(keyFile,JSON.stringify(k),{mode:0o600})
+    await hardenWindowsAcl(keyFile)
     const c=await connect(relay.url,k)
     await c.join({kind:i?'human':'bot',name:'actor '+i,origin:'test'})
     return c

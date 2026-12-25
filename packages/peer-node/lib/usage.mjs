@@ -1,9 +1,10 @@
 import { peerEnv } from './env.mjs'
-import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
-import { mkdtemp, rmdir } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
+import { rmWithRetry } from './fs-security.mjs'
+import { WIN_ENV_KEYS, killProcessTree, spawnCommand } from './win-exec.mjs'
 
 const source = 'Codex account/rateLimits/read'
 const macApp = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
@@ -43,10 +44,10 @@ export function codexWindows(result, now = Date.now()) {
 export async function codexQuota() {
   const cli = peerEnv('PEER_NODE_CODEX_BINARY') || (process.platform === 'darwin' ? macApp : 'codex')
   const cwd = await mkdtemp(join(tmpdir(), 'peer-node-usage-'))
-  const child = spawn(cli, ['app-server', '--stdio'], {
-    cwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
-    env: Object.fromEntries(['HOME','PATH','TMPDIR','USERPROFILE','SystemRoot','LOCALAPPDATA','APPDATA','TEMP','TMP']
-      .filter(name => process.env[name]).map(name => [name, process.env[name]])),
+  const envKeys = [...new Set(['HOME', 'PATH', 'TMPDIR', ...WIN_ENV_KEYS])]
+  const env = Object.fromEntries(envKeys.filter(name => process.env[name]).map(name => [name, process.env[name]]))
+  const child = spawnCommand(cli, ['app-server', '--stdio'], {
+    cwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env,
   })
   const closed = new Promise(resolve => child.once('close', resolve))
   const lines = createInterface({ input: child.stdout })
@@ -54,6 +55,7 @@ export async function codexQuota() {
   const timeout = setTimeout(() => {
     failure = '读取账户用量超时'
     lines.close()
+    killProcessTree(child)
   }, 12000)
   child.on('error', () => { failure = '无法启动 Codex 客户端'; lines.close() })
   child.stdin.on('error', () => lines.close())
@@ -79,12 +81,15 @@ export async function codexQuota() {
     clearTimeout(timeout)
     lines.close()
     child.stdin.end()
-    const terminate = setTimeout(() => child.kill('SIGTERM'), 1000)
-    const force = setTimeout(() => child.kill('SIGKILL'), 3000)
+    const terminate = setTimeout(
+      () => (process.platform === 'win32' ? killProcessTree(child) : child.kill('SIGTERM')),
+      1000
+    )
+    const force = setTimeout(() => killProcessTree(child), 3000)
     await closed
     clearTimeout(terminate)
     clearTimeout(force)
-    await rmdir(cwd).catch(() => {})
+    await rmWithRetry(cwd, { recursive: true, force: true }).catch(() => {})
   }
   return unknown(failure, Date.now())
 }
