@@ -11,6 +11,7 @@ import { createIdentity } from '../web/identity.js'
 import { connect } from '../web/client.js'
 import { createCore } from './core.mjs'
 import { createHttpServer } from './server.mjs'
+import { introduceAll } from './introduce-all.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const plazaServer = join(here, '../../../apps/plaza/server.mjs')
@@ -170,4 +171,71 @@ test('stdio MCP transport answers initialize, tools/list and tools/call', async 
     assert.equal(lines[1].result.tools.length, 4)
     assert.equal(lines[2].result.structuredContent.ok, true)
   } finally { await env.close() }
+})
+
+test('agent_observed boundary, mutual introductions -> 1:1 envelope (no public fallback), and 3889 reverse proxy', async () => {
+  const env = await setup()
+  const mcpAuthed = createHttpServer({ core: env.core, token: 'proxy-secret' })
+  await new Promise((r) => mcpAuthed.listen(0, '127.0.0.1', r))
+  const mcpUrl = 'http://127.0.0.1:' + mcpAuthed.address().port
+  const proxiedRelay = await createRelay({ directory: join(env.dir, 'relay-proxy'), port: 0, mcpUpstream: mcpUrl })
+  try {
+    // 1. Verify tools/list documents earth-runtime agent_observed boundary
+    const unauth = await rpc(proxiedRelay.url, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    assert.equal(unauth.status, 401)
+    const list = await rpc(proxiedRelay.url, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { Authorization: 'Bearer proxy-secret' })
+    assert.equal(list.status, 200)
+    const reportDef = list.body.result.tools.find((t) => t.name === 'peernode_report_turn')
+    assert.ok(reportDef.description.includes('agent_observed'))
+    assert.ok(reportDef.description.includes('earth'))
+
+    // 2. Verify 3889 native routes (/health, /v1/info) are untouched by the proxy
+    const h3889 = await (await fetch(proxiedRelay.url + '/health')).json()
+    assert.equal(h3889.ok, true)
+    assert.equal(h3889.protocol, 'peer-node/1')
+    const info3889 = await (await fetch(proxiedRelay.url + '/v1/info')).json()
+    assert.ok(info3889.protocol)
+
+    // 3. Verify /v1/* proxy forwards Authorization and reaches MCP REST API
+    assert.equal((await fetch(proxiedRelay.url + '/v1/directory')).status, 401)
+    const dir = await (await fetch(proxiedRelay.url + '/v1/directory?kind=human', { headers: { Authorization: 'Bearer proxy-secret' } })).json()
+    assert.equal(dir.ok, true)
+    assert.equal(dir.nodes.length, 2)
+
+    // 4. Register nodes on plaza and run introduceAll on env.relay
+    for (const slug of ['human-nika', 'wx-nika', 'human-father', 'wx-father']) {
+      await fetch(proxiedRelay.url + '/v1/register', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer proxy-secret' }, body: JSON.stringify({ slug }) })
+    }
+    const intro = await introduceAll({ relayUrl: env.relay.url, manifestFile: env.manifestFile })
+    assert.equal(intro.ok, true, JSON.stringify(intro))
+    assert.equal(intro.pairsTotal, 4)
+    assert.equal(intro.pairsNewlyConnected, 4)
+    // Idempotent second run
+    const intro2 = await introduceAll({ relayUrl: env.relay.url, manifestFile: env.manifestFile })
+    assert.equal(intro2.pairsNewlyConnected, 0)
+    assert.equal(intro2.pairsAlreadyMutual, 4)
+
+    // 5. Report turn over proxied /mcp -> lands as 1:1 envelope (NOT public fallback!) with agent_observed
+    const marker = 'PROXY-ENV-' + Date.now()
+    const call = await rpc(proxiedRelay.url, {
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'tools/call',
+      params: {
+        name: 'peernode_report_turn',
+        arguments: { humanSlug: 'human-nika', botSlug: 'wx-nika', direction: 'human_to_bot', channel: 'wechat', userMessage: marker, turnId: 't-' + marker },
+      },
+    }, { Authorization: 'Bearer proxy-secret' })
+    const rc = call.body.result.structuredContent
+    assert.equal(rc.ok, true, JSON.stringify(rc))
+    assert.equal(rc.observerType, 'agent_observed')
+    assert.equal(rc.observerSlug, 'wx-nika')
+    assert.equal(rc.observerPeerId, env.ids['wx-nika'].key.id)
+    assert.equal(rc.relay.mode, 'envelope', 'must deliver as 1:1 envelope, not public fallback: ' + JSON.stringify(rc.relay))
+    assert.equal(rc.relay.attempts, undefined)
+  } finally {
+    await proxiedRelay.close()
+    mcpAuthed.close()
+    await env.close()
+  }
 })

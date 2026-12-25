@@ -8,6 +8,7 @@ const relay = await createRelay({
   port: Number(process.env.PORT || 3889),
   invite: peerEnv('PEER_NODE_INVITE'),
   publicOrigin: peerEnv('PEER_NODE_ORIGIN'),
+  mcpUpstream: peerEnv('PEERNODE_MCP_UPSTREAM') || 'http://127.0.0.1:3892',
 })
 console.log('PeerNode 频道服务', relay.url)
 

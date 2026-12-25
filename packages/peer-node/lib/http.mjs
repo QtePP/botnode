@@ -1,4 +1,5 @@
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
@@ -54,7 +55,34 @@ async function readSigned(req) {
   return Buffer.concat(chunks).toString('utf8')
 }
 
-export async function createRelay({ directory, port = 3889, invite = '', publicOrigin = '', clock = Date.now }) {
+
+function proxyToMcp(req, res, upstreamBase) {
+  const target = new URL(req.url, upstreamBase)
+  const requester = target.protocol === 'https:' ? httpsRequest : httpRequest
+  const fwdHeaders = { ...req.headers, host: target.host }
+  const upstreamReq = requester({
+    protocol: target.protocol,
+    hostname: target.hostname,
+    port: target.port || (target.protocol === 'https:' ? 443 : 80),
+    method: req.method,
+    path: target.pathname + target.search,
+    headers: fwdHeaders,
+  }, (upstreamRes) => {
+    if (!res.headersSent) {
+      res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers)
+    }
+    upstreamRes.pipe(res)
+  })
+  upstreamReq.on('error', () => {
+    if (!res.headersSent) json(res, 502, { ok: false, error: 'MCP 上游服务不可用' })
+    else res.end()
+  })
+  req.on('aborted', () => upstreamReq.destroy())
+  res.on('close', () => { if (!res.writableEnded) upstreamReq.destroy() })
+  req.pipe(upstreamReq)
+}
+
+export async function createRelay({ directory, port = 3889, invite = '', publicOrigin = '', clock = Date.now, mcpUpstream = process.env.PEERNODE_MCP_UPSTREAM || 'http://127.0.0.1:3892' }) {
   if (publicOrigin && !(new URL(publicOrigin).protocol === 'https:' && invite &&
     new URL(publicOrigin).origin === publicOrigin)) {
     throw new Error('异机入口需配置完整 HTTPS 来源和加入邀请码')
@@ -80,6 +108,9 @@ export async function createRelay({ directory, port = 3889, invite = '', publicO
       check(!req.headers.origin || req.headers.origin === origin, '请在频道服务自己的页面访问', 403)
       const path = new URL(req.url, origin).pathname
       if (path === '/health' && req.method === 'GET') return json(res, 200, { ok: true, protocol: relay.info.protocol })
+      if (mcpUpstream && (path === '/mcp' || (path.startsWith('/v1/') && path !== '/v1/info'))) {
+        return proxyToMcp(req, res, mcpUpstream)
+      }
       const demo = demoRoute.exec(path)
       const route = demo ? demo[2] : path
       if (route === '/v1/info' && req.method === 'GET') {

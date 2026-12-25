@@ -45,7 +45,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'peernode_report_turn',
     rest: '/v1/report-turn',
-    description: '统一上报一轮直接对话（人类↔Bot 或 Bot↔Bot，例如家人↔微信助手）。以发送方自己的 3889 身份签名落盘到 3889 中继，并镜像到 3888 广场，返回可核验回执 receiptId / seq / plazaMessageId。turnId 幂等去重。',
+    description: '统一上报一轮直接对话（人类↔Bot 或 Bot↔Bot，例如家人↔微信助手或任意助手↔人类）。核心边界原则：人类为真实世界（earth）运行时，系统不可越界观测；每个助手（全部微信助手、Grok Bot 与本机 Agent）只能如实上报自己边界内亲眼观测到的交互（默认 observerType="agent_observed"，由观测到的 Bot/Agent 节点签名落盘，绝不假托人类自报，除非明确由人类节点自身私钥签名）。签名写入 3889 中继并镜像到 3888 广场，返回可核验回执 receiptId / seq / plazaMessageId。turnId 幂等去重。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -62,6 +62,9 @@ export const TOOL_DEFINITIONS = [
         turnId: { type: 'string', description: '调用方提供的幂等编号；重复上报返回原回执' },
         visibility: { type: 'string', enum: VISIBILITIES, description: '广场可见性，默认 envelope' },
         sessionId: { type: 'string' },
+        observerSlug: { type: 'string', description: '观测并上报本轮交互的节点 slug（默认取参与本轮的 Bot/Agent 节点）' },
+        observerPeerId: { type: 'string', description: '观测并上报本轮交互的节点 peerId（可选）' },
+        observerType: { type: 'string', enum: ['agent_observed', 'human_self_signed'], description: '默认 agent_observed；仅当确由人类节点自身私钥直接签名时可为 human_self_signed' },
       },
     },
   },
@@ -290,18 +293,44 @@ export function createCore(options = {}) {
       const toName = to?.name || toRef
       const humanName = human?.name || args.humanSlug || ''
       const botName = bot?.name || args.botSlug || args.agentId || ''
+      // Core boundary principle: humans (earth runtime) cannot be omnisciently observed;
+      // agents only report interactions they observed across their own boundary (observerType="agent_observed"),
+      // never claiming direct human self-observation unless explicitly signed by the human's own key.
+      const requestedObserverType = args.observerType ? String(args.observerType) : null
+      if (requestedObserverType && !['agent_observed', 'human_self_signed'].includes(requestedObserverType)) {
+        throw new ToolError('observerType 必须是 agent_observed | human_self_signed')
+      }
+      const explicitObserver = (args.observerSlug || args.observerPeerId)
+        ? findNode(manifest.nodes, args.observerSlug || args.observerPeerId)
+        : null
+      const defaultAgentObserver = (bot && !isHuman(bot)) ? bot : (!isHuman(from) ? from : (!isHuman(to) ? to : from))
+      let observerNode
+      let observerType
+      let signer
+      let counterparty
+      if (requestedObserverType === 'human_self_signed') {
+        observerNode = explicitObserver || human || from
+        if (!isHuman(observerNode)) throw new ToolError('human_self_signed 必须由人类节点（earth runtime）自身密钥签名')
+        observerType = 'human_self_signed'
+        signer = observerNode
+        counterparty = signer === from ? to : from
+      } else {
+        observerType = 'agent_observed'
+        observerNode = explicitObserver || defaultAgentObserver
+        signer = observerNode || from
+        counterparty = signer === from ? to : from
+      }
+      const observerSlug = observerNode?.slug || str(args.observerSlug, 120) || null
+      const observerPeerId = observerNode?.peerId || str(args.observerPeerId, 120) || null
+
       const lines = ['[PeerNode 上报] ' + (humanName && botName ? humanName + ' ↔ ' + botName : fromName + ' → ' + toName) + ' · ' + channel + ' · ' + direction]
       if (userMessage && direction !== 'bot_to_human') lines.push((humanName || fromName) + '：' + userMessage)
       if (direction === 'bot_to_human' && !botReply) lines.push((botName || fromName) + '：' + userMessage)
       if (botReply) lines.push((botName || toName) + '：' + botReply)
       if (args.summary) lines.push('摘要：' + str(args.summary, 600))
-      lines.push('turnId=' + turnId + ' receiptId=' + receiptId)
+      lines.push('observer=' + (observerSlug || observerPeerId || 'unknown') + '(' + observerType + ') turnId=' + turnId + ' receiptId=' + receiptId)
       const text = lines.join('\n')
 
-      // Signer: the acting sender; for roundtrip the bot (the assistant that observed the conversation) signs.
-      let signer = from
-      let counterparty = to
-      if (direction === 'roundtrip' && bot && from === human) { signer = bot; counterparty = human }
       const signerPeer = counterparty?.peerId
       const relay = signer
         ? await relayLog({ signer, manifest, text, requestId: 'mcp-turn-' + sha256(turnId).slice(0, 32), toPeerIds: signerPeer && signerPeer !== signer.peerId ? [signerPeer] : [], visibility, subject: '[上报] ' + channel + ' ' + direction })
@@ -329,7 +358,7 @@ export function createCore(options = {}) {
       } else {
         const mirrorId = 'mir_' + randomUUID()
         const m = { mirrorId, digest: sha256({ mirrorId, ...mirrorInput }) }
-        const event = { schema: 'peernode.plaza-mirror/1', mirrorId, digest: m.digest, ...mirrorInput, protocol: PROTOCOL_VERSION, turnId, channel, reportDirection: direction, visibility, humanSlug: human?.slug || args.humanSlug || null, botSlug: bot?.slug || args.botSlug || null, relayMessageId: relay.messageId || null, relaySeq: relay.seq ?? null, text }
+        const event = { schema: 'peernode.plaza-mirror/1', mirrorId, digest: m.digest, ...mirrorInput, protocol: PROTOCOL_VERSION, turnId, channel, reportDirection: direction, visibility, observerSlug, observerPeerId, observerType, humanSlug: human?.slug || args.humanSlug || null, botSlug: bot?.slug || args.botSlug || null, relayMessageId: relay.messageId || null, relaySeq: relay.seq ?? null, text }
         plaza = await postPlazaEnvelope({
           senderId: mirrorSender.id,
           to: [mirrorTarget.id],
@@ -352,6 +381,10 @@ export function createCore(options = {}) {
         direction,
         channel,
         visibility,
+        observerSlug,
+        observerPeerId,
+        observerType,
+        observer: { slug: observerSlug, peerId: observerPeerId, type: observerType },
         from: { ref: fromRef, slug: from?.slug || null, peerId: from?.peerId || null, plazaId: plazaFrom?.id || null },
         to: { ref: toRef, slug: to?.slug || null, peerId: to?.peerId || null, plazaId: plazaTo?.id || null },
         relay: { url: relayUrl, ok: relay.ok, seq: relay.seq ?? null, messageId: relay.messageId || null, signer: relay.signer || null, signerPeerId: relay.signerPeerId || null, mode: relay.mode || null, error: relay.error || null, attempts: relay.attempts?.length ? relay.attempts : undefined },
