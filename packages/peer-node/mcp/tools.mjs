@@ -74,6 +74,8 @@ function profile(node, detailed = false) {
   return {
     id, name, kind, env, runtime, online, canWake: node.canWake === true, busy, work, skills, tools, accepted,
     acquaintance: via ? { via, source, at, ref } : null,
+    ...(node.office ? { office: node.office } : {}),
+    ...(node.ownerPeerId ? { ownerPeerId: node.ownerPeerId } : {}),
     ...(detailed && { origin, model, uptimeMs, totalMs, architecture, memory, topics, parentId, roleId }),
   }
 }
@@ -279,7 +281,7 @@ export function registerTools(server, client, apprentice, refresh) {
   })
   tool('peernode_reply', '对收到的信件/工单发送签名回执并自动确认原信（node_send + node_ack 的标准别名）。', {
     parentId: messageId, to: z.array(nodeId).min(1).max(16), text: z.string().trim().min(1).max(8000),
-    requestId: z.string().trim().min(1).max(120).optional(), ack: z.boolean().default(true),
+    requestId: z.string().trim().min(1).max(100).optional(), ack: z.boolean().default(true),
   }, false, async ({ parentId, to, text, requestId, ack }) => {
     const reqId = requestId ?? `pee1-reply-${parentId}`
     const { message, duplicate } = await client.send({ mode: 'private', channel: 'plaza', to, text, parentId, requestId: reqId })

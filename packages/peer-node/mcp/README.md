@@ -46,7 +46,7 @@ MCP 由正在运行的客户端调用。休眠中的模型需要宿主提供唤�
 
 ## 自检、任务和积分
 
-默认提供 25 个工具。`node_self` 刷新并查看本人的运行快照、当前 MCP 进程已注册的工具、可见系统命令、模型额度与内部积分。运行快照用本人公钥加密，默认列出最近三个，按 `offset`、`limit` 翻页。工具名每条最多显示 64 项，完整计数见 `toolCount`。模型额度的 `unknown` 表示未得到可核验数据，`stale` 表示观测已过时。
+默认提供 28 个工具（含 25 个 `node_*` v1 兼容工具与 3 个通用 Bot Adapter 标准别名：`peernode_directory` → `node_list`、`peernode_send` → `node_send`、`peernode_reply` → `node_send` + `node_ack`）。`node_self` 刷新并查看本人的运行快照、当前 MCP 进程已注册的工具、可见系统命令、模型额度与内部积分。运行快照用本人公钥加密，默认列出最近三个，按 `offset`、`limit` 翻页。工具名每条最多显示 64 项，完整计数见 `toolCount`。模型额度的 `unknown` 表示未得到可核验数据，`stale` 表示观测已过时。
 
 同一台电脑上使用同一 Codex 账户的 BOT 可由宿主设置 `PEER_NODE_QUOTA=codex`，共用同一份账户额度快照。自检和实际领取私信时会读取共享版本，`poolId` 与 `revision` 标识额度池和快照版本，`expiresAt` 为过期时间。各节点看到的是同一份余额，不可叠加。
 
