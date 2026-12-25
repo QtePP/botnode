@@ -384,3 +384,62 @@ test('Entry C: Subscribed public channel + E2EE DM owner fallback both close wit
     assert.equal(fbInbox.messages.length, 1)
   })
 })
+
+test('Regression: emitReceipt and restarted plaza triage are idempotent across time without requestId payload mismatch', async () => {
+  await withIsolatedRelay(async ({ url }) => {
+    const human = await connect(url, await createIdentity(), { session: 'human' })
+    const triageBot = await connect(url, await createIdentity(), { session: 'triage' })
+    const fallbackBot = await connect(url, await createIdentity(), { session: 'fallback' })
+    const engBot = await connect(url, await createIdentity(), { session: 'eng' })
+
+    const hReg = await registerBot(human, { name: '尼卡', kind: 'human', runtime: 'earth', office: '总执政官' })
+    const fbReg = await registerBot(fallbackBot, { name: '值班官', runtime: 'freehand', office: '值班官' })
+    const engReg = await registerBot(engBot, {
+      name: '工程官', runtime: 'codex', office: '工程官',
+      ownerPeerId: hReg.peerId, contacts: [fbReg.peerId], skills: ['SQLite'],
+    })
+    await registerBot(triageBot, {
+      name: '调度官', runtime: 'freehand', office: '调度官',
+      contacts: [hReg.peerId, fbReg.peerId, engReg.peerId],
+    })
+    await human.call({ op: 'meet', target: engReg.peerId })
+
+    // 1. DM emitReceipt retry after wall-clock advances must return duplicate: true with identical timestamp
+    const dm = await human.send({ mode: 'private', channel: 'plaza', to: [engReg.peerId], text: 'issue:IDEM-1 测试幂等回执' })
+    const env = { ...dm.message, text: await engBot.read(dm.message) }
+    const store = createMemorySessionStore()
+    const sess = resolveSession(env, store)
+    const outcome = await runTurn(sess, env, {
+      client: engBot, store,
+      executor: async ({ tools }) => {
+        await tools.peernode_send({ to: fbReg.peerId, text: 'cc: IDEM-1' })
+        const rep = await tools.peernode_reply({ text: '已受理 IDEM-1' })
+        assert.equal(rep.acked, true)
+        return { status: 'completed', summary: 'IDEM-1 done' }
+      },
+    })
+    assert.equal(outcome.metrics.toolCalls, 2)
+
+    const rec1 = await emitReceipt(engBot, env, outcome)
+    await new Promise(r => setTimeout(r, 15))
+    const rec2 = await emitReceipt(engBot, env, outcome)
+    assert.equal(rec1.duplicate, false)
+    assert.equal(rec2.duplicate, true)
+    assert.equal(rec2.receipt.at, rec1.receipt.at)
+    assert.equal(rec2.message.id, rec1.message.id)
+
+    // 2. Restarted plaza triage (fresh processedIds) re-processing same post must remain idempotent
+    const pub = await human.send({ mode: 'public', channel: 'plaza', subject: 'SQLite 幂等', text: '请工程官处理 SQLite 问题' })
+    const triage1 = createPlazaTriage({ client: triageBot, fallbackPeerId: fbReg.peerId })
+    const batch1 = await triage1.processPlazaOnce({ limit: 10 })
+    const first = batch1.find(r => r.action === 'dispatched' && r.receipt?.originalMessageId === pub.message.id)
+    assert.ok(first)
+
+    await new Promise(r => setTimeout(r, 15))
+    const triage2 = createPlazaTriage({ client: triageBot, fallbackPeerId: fbReg.peerId })
+    const second = await triage2.handlePublicMessage(pub.message)
+    assert.equal(second.action, 'dispatched')
+    assert.equal(second.receiptMessage.id, first.receiptMessage.id)
+    assert.equal(second.receipt.at, first.receipt.at)
+  })
+})

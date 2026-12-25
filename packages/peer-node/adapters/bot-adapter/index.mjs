@@ -324,6 +324,7 @@ export async function runTurn(session, envelope, options = {}) {
       sessionKey: session.sessionKey,
       sessionId: session.sessionId,
       threadId: session.threadId,
+      at: new Date().toISOString(),
       metrics,
       duplicate: false,
     }
@@ -375,7 +376,9 @@ export async function emitReceipt(client, envelope, outcome, options = {}) {
     artifacts: Array.isArray(outcome?.artifacts) ? outcome.artifacts : [],
     sessionKey: outcome?.sessionKey || null,
     channel: envelope.channel || channel,
-    at: new Date().toISOString(),
+    at: options.at || outcome?.at || (typeof envelope.at === 'number'
+      ? new Date(envelope.at).toISOString()
+      : (typeof envelope.at === 'string' && envelope.at ? envelope.at : new Date().toISOString())),
     ...(outcome?.metrics ? { metrics: outcome.metrics } : {}),
   }
 
