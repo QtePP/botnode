@@ -7,9 +7,9 @@ import { validateSealed } from '../web/identity.js'
 
 export const leaseMs = 75_000
 
-const textFields = { runtime: 80, model: 100, memory: 240, architecture: 180, work: 300 }
+const textFields = { runtime: 80, model: 100, memory: 240, architecture: 180, work: 300, office: 80, ownerPeerId: 80 }
 const labels = {
-  runtime: '运行时', model: '当前模型', memory: '记忆方式', architecture: '架构', work: '在办事项',
+  runtime: '运行时', model: '当前模型', memory: '记忆方式', architecture: '架构', work: '在办事项', office: '官职', ownerPeerId: '所属人类节点',
   skills: '专长', tools: '工具', topics: '记忆主题',
 }
 function profileData(current, input, runtimeOnly = false) {

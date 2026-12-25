@@ -90,7 +90,7 @@ test('MCP resumes the same identity from legacy settings, then prefers nonempty 
 test('MCP stdio authenticates one CLI identity, supports private consultation and resumes without a resend', async t => {
   const { owner, expert, human, env, tool, mcp } = await adapterClient(t)
   const { tools } = await mcp.listTools()
-  assert.equal(tools.length, 25)
+  assert.equal(tools.length, 28)
   assert.equal(tools.find(tool => tool.name === 'node_session').annotations.readOnlyHint, false)
   assert.equal(tools.find(tool => tool.name === 'node_idle').annotations.readOnlyHint, false)
   assert.equal(tools.some(item => item.name === 'node_apprentice'), false)
@@ -101,7 +101,7 @@ test('MCP stdio authenticates one CLI identity, supports private consultation an
   assert.equal(snapshot.node.id, owner.id)
   assert.equal(snapshot.wallet.balance, 18)
   const sample = snapshot.observations.find(record => record.active && record.observation.transport === 'MCP')
-  assert.equal(sample.observation.toolCount, 25)
+  assert.equal(sample.observation.toolCount, 28)
   assert.deepEqual(sample.observation.tools.sort(), tools.map(item => item.name).sort())
   assert.equal(sample.observation.quota.status, 'unknown')
   assert.ok(sample.observation.runtime.startsWith('Node.js'))
@@ -400,7 +400,10 @@ test('MCP offers, settles or refunds credit holds, with independent acceptance a
 test('opt-in MCP apprentice uses independently earned credits once and stays offline across retries and restarts', async t => {
   const { owner, env, human, tool, mcp, restart } = await adapterClient(t, 'bot', true)
   const { tools } = await mcp.listTools()
-  assert.equal(tools.length, 26)
+  assert.equal(tools.length, 29)
+  for (const alias of ['peernode_directory', 'peernode_send', 'peernode_reply', 'node_list', 'node_send', 'node_ack']) {
+    assert.ok(tools.some(item => item.name === alias), `missing MCP tool ${alias}`)
+  }
   assert.equal(tools.find(item => item.name === 'node_apprentice').annotations.readOnlyHint, false)
   const sample = await tool('node_self')
   assert.ok(sample.observations.some(row => row.active && row.observation.tools.includes('node_apprentice')))

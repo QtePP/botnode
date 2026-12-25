@@ -251,7 +251,7 @@ export function openRelay({ directory, invite = '', clock = Date.now }) {
       }
     }
     if (request.body.op === 'send' && !result.duplicate && result.message.mode === 'private'
-        && !result.message.orderResponse && !result.message.orderRequest
+        && !result.message.orderResponse && !result.message.orderRequest && !result.message.receipt
         && result.message.to.length === 1) {
       for (const finish of listeners.get(result.message.to[0]) || []) finish(request.from)
     }

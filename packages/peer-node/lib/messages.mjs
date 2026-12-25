@@ -31,6 +31,7 @@ function project(db, viewer, row) {
   if (involved && row.mode === 'private' && row.requestId.startsWith('plaza3888-')) message.bridged = true
   if (involved && row.mode === 'private' && row.requestId.startsWith('bn32-order-')) message.orderRequest = true
   if (involved && row.mode === 'private' && row.requestId.startsWith('bn32-result-')) message.orderResponse = true
+  if (involved && row.mode === 'private' && (row.requestId.startsWith('pee1-receipt-') || row.requestId.startsWith('pee1-triage-receipt-'))) message.receipt = true
   if (involved || row.mode === 'public') {
     const card = db.prepare('SELECT subject FROM introductions WHERE message=?').get(row.id)
     if (card) message.cardId = card.subject

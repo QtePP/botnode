@@ -32,6 +32,8 @@ const eligible = `FROM delivery d JOIN messages m ON m.id=d.message
   WHERE d.target=? AND d.ackedAt IS NULL AND m.mode='private'
     AND m.requestId NOT GLOB 'bn32-result-*'
     AND m.requestId NOT GLOB 'bn32-order-*'
+    AND m.requestId NOT GLOB 'pee1-receipt-*'
+    AND m.requestId NOT GLOB 'pee1-triage-receipt-*'
     AND NOT EXISTS (SELECT 1 FROM delivery other WHERE other.message=m.id AND other.target<>d.target)
     AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.reply=m.id)`
 
