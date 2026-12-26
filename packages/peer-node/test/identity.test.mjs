@@ -75,6 +75,9 @@ test('sender and all intended recipients can reopen a sealed letter after serial
   const letter = JSON.parse(wire)
   assert.equal(validateSealed(letter, [...ids].reverse()), true)
   for (const person of people) assert.equal(await unseal(letter, person), message)
+  assert.equal(await unseal(letter, recipient, [...ids].reverse()), message)
+  await assert.rejects(unseal(letter, recipient, [recipient.id]))
+  await assert.rejects(unseal(letter, recipient, [...ids, observer.id]))
   await assert.rejects(unseal(letter, observer))
   await assert.rejects(unseal(letter, { ...sender, boxPrivate: observer.boxPrivate }))
   const altered = letter.ciphertext[0] === 'A' ? 'B' : 'A'
@@ -99,6 +102,7 @@ test('relay checks the exact audience and excludes unexpected envelope fields', 
   extra.recipients[0].header.text = '多余的明文'
   assert.throws(() => validateSealed(extra, ids))
   await assert.rejects(seal('密封', []))
+  await assert.rejects(seal('密封', [sender, { id: recipient.id, boxKey: recipient.boxKey }]))
   await assert.rejects(seal('密封', [sender, sender]))
   await assert.rejects(seal('密封', [sender, { ...recipient, boxKey: peer.boxKey }]))
 })

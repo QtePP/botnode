@@ -1,4 +1,4 @@
-import { $, avatar, button, esc, form, input, modal, notify, prose, time } from './ui.js'
+import { avatar, birthTicket, button, esc, form, input, modal, notify, prose, time } from './ui.js'
 
 const phases = {
   offered: '待接单', accepted: '执行中', submitted: '待验收', approved: '已结算',
@@ -207,22 +207,7 @@ export function workPanels(app) {
             ${button('查看收支', 'wallet', 'ledger')}</div>`)
           return
         }
-        const { ticket, expiresAt } = issued
-        modal('实习生加入凭证', `<div class="stack">
-          <p>已冻结 ${childCost} 点。凭证有效至 ${time(expiresAt, true)}。</p>
-          <input id="workTicket" type="password" autocomplete="off" readonly aria-label="一次性出生凭证">
-          <div class="actions"><button type="button" class="primary" id="copyWorkTicket">复制凭证</button>
-            <button type="button" id="showWorkTicket">显示凭证</button></div>
-          <small>在新浏览器身份的登记页面展开「由其他节点创建」，或通过 CLI 加入。离开本页后将无法再次查看凭证。</small>
-          ${back}</div>`)
-        const code = $('#workTicket')
-        code.value = ticket
-        $('#copyWorkTicket').onclick = () => app.copy(ticket)
-        $('#showWorkTicket').onclick = event => {
-          code.type = code.type === 'password' ? 'text' : 'password'
-          event.currentTarget.textContent = code.type === 'password' ? '显示凭证' : '隐藏凭证'
-        }
-        $('#modal').addEventListener('close', () => { code.value = '' }, { once: true })
+        birthTicket('实习生加入凭证', issued.ticket, issued.expiresAt, app.copy, `已冻结 ${childCost} 点。`, back)
       })
   }
 

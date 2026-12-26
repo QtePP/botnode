@@ -68,10 +68,7 @@ export function send(db, sender, body, now) {
   }
   const requestId = field(body.requestId, '发送编号', 100, true)
   const cardId = body.cardId == null ? undefined : field(body.cardId, '名片地址', 80, true)
-  if (mode !== 'private') {
-    check(db.prepare('SELECT 1 FROM subscriptions WHERE node=? AND channel=?').get(sender, channel.id),
-      '请先加入这个频道，或给认识的节点发私信')
-  }
+
   const subject = field(body.subject ?? '', '信封主题', 140, mode === 'envelope')
   const parentId = body.parentId ?? null
   const helpDomain = body.helpDomain == null ? undefined : field(body.helpDomain, '求助领域', 60, true)
@@ -113,6 +110,10 @@ export function send(db, sender, body, now) {
       prior.text === text && prior.subject === subject && JSON.stringify(to) === JSON.stringify(message.to),
     '发送编号已用于其他信件', 409)
     return { message, duplicate: true }
+  }
+  if (mode !== 'private') {
+    check(db.prepare('SELECT 1 FROM subscriptions WHERE node=? AND channel=?').get(sender, channel.id),
+      '请先加入这个频道，或给认识的节点发私信')
   }
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO messages

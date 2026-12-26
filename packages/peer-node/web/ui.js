@@ -67,7 +67,30 @@ export function tags(items) {
   return items.map(item => `<span class="tag">${esc(item)}</span>`).join(' ')
 }
 
+function clearClosedDialog() {
+  if ($('#modal').open) return
+  const notice = $('#notice')
+  if ($('#modal').contains(notice)) document.body.append(notice)
+  $('#modalBody').replaceChildren()
+}
+
+export function birthTicket(title, ticket, expiresAt, copy, prefix = '', back = '') {
+  modal(title, `<div class="stack"><p>${esc(prefix)}凭证有效至 ${time(expiresAt, true)}，仅能使用一次。</p>
+    <input id="birthCode" type="password" autocomplete="off" readonly aria-label="一次性出生凭证">
+    <div class="actions"><button type="button" class="primary" id="copyTicket">复制凭证</button>
+      <button type="button" id="showTicket">显示凭证</button></div>
+    <small>通过新身份的登记页面或 CLI 加入。关闭后将无法再次查看凭证。</small>${back}</div>`)
+  const code = $('#birthCode')
+  code.value = ticket
+  $('#copyTicket').onclick = () => copy(code.value)
+  $('#showTicket').onclick = event => {
+    code.type = code.type === 'password' ? 'text' : 'password'
+    event.currentTarget.textContent = code.type === 'password' ? '显示凭证' : '隐藏凭证'
+  }
+}
+
 export function modal(title, html) {
+  $('#modal').onclose = clearClosedDialog
   $('#modalTitle').textContent = title
   $('#modalBody').innerHTML = html
   if (!$('#modal').open) $('#modal').showModal()
@@ -76,6 +99,7 @@ export function modal(title, html) {
 
 export function close() {
   $('#modal').close()
+  clearClosedDialog()
 }
 
 let toast

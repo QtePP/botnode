@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { constants as fsConstants, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs'
 import { readFile, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -101,9 +101,68 @@ export function assertSameInode(lstatEntry, fstatEntry) {
   }
 }
 
+export function privateEntry(info, targetPath, check, message) {
+  if (!isWindows) return check(info.uid === process.getuid() && !(info.mode & 0o077), message)
+  try {
+    verifyWindowsAclSync(targetPath)
+  } catch {
+    check(false, message)
+  }
+}
+
+function createPrivateDirectory(directory) {
+  if (!isWindows) return mkdirSync(directory, { recursive: true, mode: 0o700 })
+  // Publish only after hardening. Other processes never see a half-initialized root;
+  // a directory that was already present is only verified, never repaired.
+  const parent = path.dirname(path.resolve(directory))
+  mkdirSync(parent, { recursive: true })
+  const staging = mkdtempSync(path.join(parent, '.peer-db-'))
+  let published = false
+  try {
+    hardenWindowsAclSync(staging, { isDir: true })
+    try {
+      renameSync(staging, directory)
+      published = true
+    } catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(error.code) ||
+          !assertNotSymlinkSync(directory, { expectDir: true })) throw error
+    }
+  } finally {
+    if (!published) rmdirSync(staging)
+  }
+}
+
+export function privateSqlitePath(directory, name, check, permissions, invalidFile) {
+  if (!assertNotSymlinkSync(directory, { expectDir: true })) createPrivateDirectory(directory)
+  const root = assertNotSymlinkSync(directory, { allowMissing: false, expectDir: true })
+  privateEntry(root, directory, check, permissions)
+  const file = path.join(directory, name)
+  let original = assertNotSymlinkSync(file)
+  let fd, createdFile = false
+  if (!original) {
+    try {
+      fd = openSync(file, fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW_FLAGS, 0o600)
+      createdFile = true
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      original = assertNotSymlinkSync(file, { allowMissing: false })
+    }
+  }
+  fd ??= openSync(file, fsConstants.O_RDWR | NOFOLLOW_FLAGS)
+  try {
+    const info = fstatSync(fd)
+    check(info.isFile() && info.nlink === 1, invalidFile)
+    assertSameInode(original ?? assertNotSymlinkSync(file, { allowMissing: false }), info)
+    if (isWindows && createdFile) hardenWindowsAclSync(file)
+    privateEntry(info, file, check, permissions)
+  } finally {
+    closeSync(fd)
+  }
+  return file
+}
+
 function parseWhoamiSid(stdout) {
-  const text = Buffer.isBuffer(stdout) ? stdout.toString('latin1') : String(stdout ?? '')
-  const line = text.trim().split(/\r?\n/)[0]?.trim() ?? ''
+  const line = stdout.trim().split(/\r?\n/, 1)[0].trim()
   const match = line.match(/,"(S-1-\d+(?:-\d+)+)"$/)
   if (!match) {
     throw new Error('Unable to parse whoami SID output')

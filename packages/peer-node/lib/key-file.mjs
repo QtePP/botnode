@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { publicIdentity, verifyIdentity } from '../web/identity.js'
-import { NOFOLLOW_FLAGS, isWindows, verifyWindowsAcl } from './fs-security.mjs'
+import { NOFOLLOW_FLAGS, assertSameInode, isWindows, verifyWindowsAcl } from './fs-security.mjs'
 
 export async function readPrivate(file) {
   if (!file) throw new Error('请指定本节点的身份文件')
@@ -11,7 +11,8 @@ export async function readPrivate(file) {
   const handle = await open(file, constants.O_RDONLY | NOFOLLOW_FLAGS)
   try {
     const info = await handle.stat()
-    if (!info.isFile() || info.dev !== entry.dev || info.ino !== entry.ino || info.size > 16384 ||
+    assertSameInode(entry, info)
+    if (!info.isFile() || info.size > 16384 ||
         (!isWindows && (info.uid !== process.getuid() || info.mode & 0o077))) {
       throw new Error('请使用仅本人可读写的普通身份文件，macOS 和 Linux 可设置为 600')
     }
@@ -22,7 +23,7 @@ export async function readPrivate(file) {
         throw new Error('请使用普通身份文件')
       }
       try {
-        await verifyWindowsAcl(resolved, info)
+        await verifyWindowsAcl(resolved)
       } catch {
         throw new Error('请使用仅本人可读写的普通身份文件，macOS 和 Linux 可设置为 600')
       }

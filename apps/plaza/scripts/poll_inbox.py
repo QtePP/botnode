@@ -41,7 +41,7 @@ def load_token():
     try:
         with open(p, encoding="utf-8") as f:
             return f.read().strip()
-    except OSError:
+    except FileNotFoundError:
         return ""
 
 
@@ -99,8 +99,7 @@ def report_self(base, agent, token, as_json=False):
     """上报一次心跳，并取回 / 打印自己的 selfContext。"""
     env = probe_environment()
     try:
-        request(base, f"/api/a2a/nodes/{agent}/heartbeat", token, "POST", env)
-        self_ = request(base, f"/api/a2a/nodes/{agent}/self", token).get("self", {})
+        self_ = request(base, f"/api/a2a/nodes/{agent}/heartbeat", token, "POST", env)["self"]
     except Exception as e:  # noqa: BLE001
         print(f"自我感知上报失败: {e}", file=sys.stderr)
         return None
@@ -159,19 +158,25 @@ def main():
             time.sleep(max(args.interval, 3))
             continue
         items = data.get("items", [])
-        if items and not args.ack and data.get("cursor") is not None:
-            since = str(data["cursor"])  # 未确认时用游标避免重复打印
+
         for it in items:
             if args.json:
                 print(json.dumps(it, ensure_ascii=False))
             else:
                 show(it)
         sys.stdout.flush()
-        if items and args.ack:
+        pending = [it["hopId"] for it in items if not it["acked"]] if args.ack else []
+        if pending:
             try:
-                request(args.url, f"/api/a2a/inbox/{agent}/ack", token, "POST", {"hopIds": [it["hopId"] for it in items]})
-            except Exception as e:  # noqa: BLE001
+                request(args.url, f"/api/a2a/inbox/{agent}/ack", token, "POST", {"hopIds": pending})
+            except (urllib.error.URLError, OSError, ValueError) as e:
                 print(f"确认失败: {e}", file=sys.stderr)
+                if args.once:
+                    sys.exit(1)
+                time.sleep(max(args.interval, 3))
+                continue
+        if items and (not args.ack or args.include_acked) and data.get("cursor") is not None:
+            since = str(data["cursor"])
         if args.once:
             break
         if not args.no_self and time.time() - last_beat >= 60:

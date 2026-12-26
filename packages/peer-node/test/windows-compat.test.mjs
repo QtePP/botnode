@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { test } from 'node:test'
+import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import {
   assertNotSymlinkSync,
@@ -200,6 +201,88 @@ test('resolveCommand handles .exe preference, npm .cmd shims and plain .cmd scri
   })
 })
 
+test('a relative batch stays bound to the lookup directory when the child changes cwd', { skip: !isWindows }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'peer-node-relative-'))
+  t.after(() => rmWithRetry(dir, { recursive: true, force: true }))
+  const childDir = join(dir, 'child')
+  await mkdir(childDir)
+  await writeFile(join(dir, 'tool.cmd'), '@echo off\r\necho original\r\n')
+  await writeFile(join(childDir, 'tool.cmd'), '@echo off\r\necho different\r\n')
+  const module = new URL('../lib/win-exec.mjs', import.meta.url).href
+  const program = `
+    import { resolveCommand, spawnCommand } from ${JSON.stringify(module)}
+    import assert from 'node:assert/strict'
+    import { join } from 'node:path'
+    const env = { SystemRoot: process.env.SystemRoot }
+    const resolved = resolveCommand('./tool.cmd', env)
+    assert.equal(resolved.command, join(env.SystemRoot, 'System32', 'cmd.exe'))
+    assert.equal(resolved.argsPrefix.at(-1), join(process.cwd(), 'tool.cmd'))
+    const child = spawnCommand('./tool.cmd', [], { cwd: 'child', env, stdio: ['ignore', 'pipe', 'inherit'] })
+    child.stdout.pipe(process.stdout)
+    child.once('error', err => { throw err })
+    child.once('close', code => { process.exitCode = code ?? 1 })
+  `
+  assert.equal(execFileSync(process.execPath, ['--input-type=module', '-e', program], {
+    cwd: dir, encoding: 'utf8', timeout: 5000,
+  }).trim(), 'original')
+})
+
+test('concurrent Windows cold starts share a private pool', { skip: !isWindows }, async t => {
+  const base = await mkdtemp(join(tmpdir(), 'peer-node-cold-'))
+  t.after(() => rmWithRetry(base, { recursive: true, force: true }))
+  const directory = join(base, 'new-pool')
+  const module = new URL('../lib/pool.mjs', import.meta.url).href
+  const program = `
+    import { readPool } from ${JSON.stringify(module)}
+    const snapshot = await readPool({ directory: process.argv[1], reader: async () => ({
+      status: 'known', measuredAt: Date.now(), windows: [{ minutes: 5, remaining: 60, resetsAt: null }],
+    }) })
+    console.log(JSON.stringify(snapshot))
+  `
+  const peers = await Promise.all(Array.from({ length: 4 }, async () => {
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', program, directory], { timeout: 12000 })
+    return JSON.parse(stdout)
+  }))
+  assert.equal(peers[0].status, 'known')
+  for (const peer of peers) assert.deepEqual(peer, peers[0])
+  verifyWindowsAclSync(directory)
+  verifyWindowsAclSync(join(directory, 'usage.sqlite'))
+})
+
+test('pool deadline stops the actual local quota-reader process', { skip: !isWindows }, async t => {
+  const base = await mkdtemp(join(tmpdir(), 'peer-node-usage-process-'))
+  t.after(() => rmWithRetry(base, { recursive: true, force: true }))
+  const pidFile = join(base, 'pid')
+  const cmd = join(base, 'quota.cmd')
+  await writeFile(cmd, '@echo off\r\nnode "%~dp0quota.cjs" %*\r\n')
+  await writeFile(join(base, 'quota.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 15000)`)
+  const module = new URL('../lib/pool.mjs', import.meta.url).href
+  const program = `
+    import { readPool } from ${JSON.stringify(module)}
+    const value = await readPool({ directory: process.argv[1], timeoutMs: 1500 })
+    console.log(value.status)
+  `
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', program, join(base, 'pool')], {
+    env: { ...process.env, PEER_NODE_CODEX_BINARY: cmd }, timeout: 9000,
+  })
+  assert.equal(stdout.trim(), 'unknown')
+  const pid = Number(await readFile(pidFile, 'utf8'))
+  assert.ok(Number.isSafeInteger(pid) && pid > 0)
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+})
+
+test('pool timeout aborts the reader and returns unknown', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'peer-node-pool-abort-'))
+  t.after(() => rmWithRetry(dir, { recursive: true, force: true }))
+  if (isWindows) hardenWindowsAclSync(dir, { isDir: true })
+  let signal
+  const result = await readPool({ directory: dir, timeoutMs: 40, reader: options => {
+    signal = options.signal
+    return new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+  } })
+  assert.equal(signal.aborted, true)
+  assert.equal(result.status, 'unknown')
+})
 test('spawnCommand passes spaces, & and !PATH! literally to .cmd and rejects unsafe chars', { skip: !isWindows }, async (t) => {
   const baseDir = await mkdtemp(join(tmpdir(), 'peer-node-cmd-space-'))
   t.after(() => rmWithRetry(baseDir, { recursive: true, force: true }))

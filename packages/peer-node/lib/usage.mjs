@@ -41,10 +41,13 @@ export function codexWindows(result, now = Date.now()) {
 
 // Use the host's official stdio client. The protocol needs no inference turn,
 // thread content, login operation or credential export.
-export async function codexQuota() {
+export async function codexQuota({ signal } = {}) {
+  const cancelled = () => unknown('读取账户用量已取消', Date.now())
+  if (signal?.aborted) return cancelled()
   const cli = peerEnv('PEER_NODE_CODEX_BINARY') || (process.platform === 'darwin' ? macApp : 'codex')
   const cwd = await mkdtemp(join(tmpdir(), 'peer-node-usage-'))
   try {
+    if (signal?.aborted) return cancelled()
     const envKeys = [...new Set(['HOME', 'PATH', 'TMPDIR', 'CODEX_HOME', ...WIN_ENV_KEYS])]
     const env = Object.fromEntries(envKeys.filter(name => process.env[name]).map(name => [name, process.env[name]]))
     let child
@@ -55,14 +58,15 @@ export async function codexQuota() {
     } catch {
       return unknown('无法启动 Codex 客户端', Date.now())
     }
-    const closed = new Promise(resolve => child.once('close', resolve))
+    const closed = new Promise(resolve => {
+      child.once('close', resolve)
+      child.once('error', resolve)
+    })
     const lines = createInterface({ input: child.stdout })
     let failure = '客户端未提供可核验的用量'
-    const timeout = setTimeout(() => {
-      failure = '读取账户用量超时'
-      lines.close()
-      killProcessTree(child)
-    }, 12000)
+    const stop = () => { lines.close(); killProcessTree(child) }
+    const timeout = setTimeout(() => { failure = '读取账户用量超时'; stop() }, 12000)
+    signal?.addEventListener('abort', stop, { once: true })
     child.on('error', () => { failure = '无法启动 Codex 客户端'; lines.close() })
     child.stdin.on('error', () => lines.close())
     const send = obj => child.stdin.write(JSON.stringify(obj) + '\n')
@@ -73,7 +77,10 @@ export async function codexQuota() {
       } })
       let ready = false
       for await (const line of lines) {
-        const msg = JSON.parse(line)
+        if (signal?.aborted) break
+        let msg
+        try { msg = JSON.parse(line) } catch { continue } // The CLI may interleave plain-text diagnostics.
+        if (!msg || typeof msg !== 'object') continue
         if (msg.error && (msg.id === 1 || msg.id === 2)) break
         if (msg.id === 1 && !ready && msg.result?.userAgent) {
           ready = true
@@ -85,6 +92,7 @@ export async function codexQuota() {
       failure = '客户端额度响应无效'
     } finally {
       clearTimeout(timeout)
+      signal?.removeEventListener('abort', stop)
       lines.close()
       child.stdin.end()
       const terminate = setTimeout(
@@ -96,7 +104,7 @@ export async function codexQuota() {
       clearTimeout(terminate)
       clearTimeout(force)
     }
-    return unknown(failure, Date.now())
+    return signal?.aborted ? cancelled() : unknown(failure, Date.now())
   } finally {
     await rmWithRetry(cwd, { recursive: true, force: true })
   }

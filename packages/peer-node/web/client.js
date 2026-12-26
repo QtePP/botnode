@@ -34,7 +34,7 @@ export async function connect(baseUrl, identity, { session = crypto.randomUUID()
     if (body.op === 'self') {
       result.observations = await Promise.all(result.observations.map(async ({ sealed, ...row }) => {
         try {
-          const observation = JSON.parse(await unseal(sealed, identity))
+          const observation = JSON.parse(await unseal(sealed, identity, [identity.id]))
           const quota = observation.quota
           if (quota?.status === 'known' && (result.now >= quota.expiresAt || result.now - quota.measuredAt > 300_000 ||
               quota.windows?.some(w => w.resetsAt && w.resetsAt <= result.now))) quota.status = 'stale'
@@ -50,7 +50,7 @@ export async function connect(baseUrl, identity, { session = crypto.randomUUID()
   }
 
   // Only the public cover travels in cleartext. Private messages have no cover.
-  async function send({ mode, channel = 'plaza', to = [], subject = '', text, parentId, cardId, helpDomain, requestId = crypto.randomUUID() }) {
+  async function send({ mode, channel = 'plaza', to = [], subject = '', text, parentId, cardId, helpDomain, requestId = crypto.randomUUID() }, { signal } = {}) {
     if (!['public', 'envelope', 'private'].includes(mode)) throw new Error('请选择发送方式')
     if (!Array.isArray(to)) throw new Error('收件人列表有误')
     if (typeof text !== 'string' || !text.trim() || text.length > 8000) throw new Error('正文需为 1 到 8000 个字符')
@@ -60,15 +60,15 @@ export async function connect(baseUrl, identity, { session = crypto.randomUUID()
     // while a host downgrades. An old relay rejects it before storing mail.
     const orderMail = isOrderId(requestId)
     const body = { op: orderMail ? 'orderMail' : 'send', mode, channel, to: recipients, parentId, cardId, helpDomain, requestId }
-    if (mode === 'public') return call({ ...body, subject, text })
+    if (mode === 'public') return call({ ...body, subject, text }, { signal })
     if (!recipients.length) throw new Error('请指定收件人')
     if (mode === 'private' && subject) throw new Error('私信不设公开封面，请把主题写在正文里')
     if (mode === 'envelope') body.subject = subject
-    const { nodes } = await call({ op: 'directory', ids: recipients })
+    const { nodes } = await call({ op: 'directory', ids: recipients }, { signal })
     const people = recipients.map(id => nodes.find(person => person.id === id))
     if (people.some(person => !person)) throw new Error('收件人尚未在此服务登记')
     body.sealed = await seal(text, [publicIdentity(identity), ...people])
-    const result = await call(body)
+    const result = await call(body, { signal })
     if (result.duplicate && await read(result.message) !== text) {
       throw new Error('发送编号已用于其他信件')
     }
@@ -90,12 +90,13 @@ export async function connect(baseUrl, identity, { session = crypto.randomUUID()
   async function read(message) {
     if (message.mode === 'public') return message.text
     if (!message.sealed) return null
-    return unseal(message.sealed, identity)
+    if (typeof message.from !== 'string' || !Array.isArray(message.to)) throw new Error('信件收件人列表无效')
+    return unseal(message.sealed, identity, [message.from, ...message.to])
   }
 
   async function sessionState() {
     const state = await call({ op: 'session' })
-    if (state.checkpoint) state.checkpoint = JSON.parse(await unseal(state.checkpoint, identity))
+    if (state.checkpoint) state.checkpoint = JSON.parse(await unseal(state.checkpoint, identity, [identity.id]))
     return state
   }
 
@@ -103,7 +104,7 @@ export async function connect(baseUrl, identity, { session = crypto.randomUUID()
     const result = await call({ op: 'wake', retry, allowedSenders })
     if (result.status !== 'active') return result
     try {
-      if (result.checkpoint) result.checkpoint = JSON.parse(await unseal(result.checkpoint, identity))
+      if (result.checkpoint) result.checkpoint = JSON.parse(await unseal(result.checkpoint, identity, [identity.id]))
       result.message.text = await read(result.message)
       delete result.message.sealed
       return result
@@ -130,7 +131,10 @@ export async function connect(baseUrl, identity, { session = crypto.randomUUID()
       const { peer } = await call({ op: 'session' })
       if (peer) {
         const { nodes } = await call({ op: 'directory', ids: [peer] })
-        answer = await seal(reply, [mine, ...nodes])
+        if (!Array.isArray(nodes) || nodes.length !== 1 || nodes[0]?.id !== peer) {
+          throw new Error('目录返回的节点与答复对象不匹配')
+        }
+        answer = await seal(reply, [mine, nodes[0]])
       }
     }
     return call({ op: 'sleep', token, checkpoint: snapshot, answer, usage })
@@ -144,11 +148,13 @@ async function request(url, init = {}) {
     cache: 'no-store', redirect: 'error', credentials: 'omit', ...init,
     signal: init.signal ?? AbortSignal.timeout(15000),
   })
-  const result = await response.json()
   if (!response.ok) {
-    const error = new Error(result.error || '频道服务无法响应')
+    let detail
+    try { detail = (await response.json())?.error }
+    catch (cause) { if (!(cause instanceof SyntaxError)) throw cause }
+    const error = new Error(typeof detail === 'string' && detail || '频道服务无法响应')
     error.status = response.status
     throw error
   }
-  return result
+  return response.json()
 }

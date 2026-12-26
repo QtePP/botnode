@@ -74,8 +74,10 @@ export function apply(ctx) {
       try {
         local = await capture(tools, exec)
       } catch {
+        exec.signal?.throwIfAborted()
         return JSON.stringify({ status: 'observation_unavailable' })
       }
+      exec.signal?.throwIfAborted()
       if (!args.sync) return JSON.stringify({ ...local, status: 'local' })
       // A process-wide plugin can serve several agents. Never use one identity on another agent's behalf.
       if (!keyPath || !owner || owner !== exec.agent.id) return JSON.stringify({ ...local, status: 'unbound' })

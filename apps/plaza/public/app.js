@@ -518,9 +518,13 @@ function renderAll() {
 function refreshFlow() { renderSidebarViews(); renderChat(false); renderGraph(); renderCounters(); renderTrace(); renderMembers(); }
 
 // ------------------------------------------------------------ data + SSE
+let loadSeq = 0;
 async function loadState() {
+  const seq = ++loadSeq;
+  const viewer = S.as;
   await loadV3();
-  const d = await api(`/api/state?viewer=${encodeURIComponent(S.as)}`);
+  const d = await api(`/api/state?viewer=${encodeURIComponent(viewer)}`);
+  if (seq !== loadSeq || viewer !== S.as) return;
   if (d.orderView && !$("#orderLink")) {
     $("#sidebar .side-head").insertAdjacentHTML("beforeend", '<a class="link-btn" id="orderLink" href="/orders" target="_blank" rel="noopener">本机订单</a>');
   }
@@ -538,7 +542,14 @@ function connectSSE() {
   const conn = $("#connState");
   es.onopen = () => { conn.className = "conn live"; $("span", conn).textContent = "实时已连接"; };
   es.onerror = () => { conn.className = "conn down"; $("span", conn).textContent = "重连中"; };
-  es.addEventListener("hello", () => { loadState().catch(() => {}); });
+  let refreshTimer = null;
+  const refresh = () => loadState().catch(e => toast(e.message, true));
+  const scheduleRefresh = () => {
+    if (refreshTimer) return;
+    refreshTimer = setTimeout(() => { refreshTimer = null; refresh(); }, 60);
+  };
+  es.addEventListener("hello", refresh);
+  for (const event of ["bounty_updated", "post_updated", "referral"]) es.addEventListener(event, scheduleRefresh);
   es.addEventListener("trajectory", (ev) => {
     const { entry } = JSON.parse(ev.data);
     if (!S.trajectory.some((x) => x.id === entry.id)) S.trajectory.push(entry);
@@ -742,7 +753,11 @@ async function openDesk(id) {
     btn.disabled = false; btn.textContent = "🔄 同步 Codex 回信";
   };
   $("#deskSend").onclick = () => openComposeTo(id);
-  $("#deskObserveAs").onclick = () => { S.as = id; localStorage.setItem("plaza.as", id); renderComposerAs(); closeModal(); input.focus(); toast(`已切换为以「${a.name}」身份寄信`); };
+  $("#deskObserveAs").onclick = () => {
+    S.as = id; localStorage.setItem("plaza.as", id);
+    S.messages = []; closeModal(); renderAll(); input.focus();
+    loadState().then(() => toast(`已切换为以「${a.name}」身份寄信`)).catch(e => toast(e.message, true));
+  };
   $("#deskSave").onclick = async () => {
     const split = (v) => v.split(/[、,，]/).map((x) => x.trim()).filter(Boolean);
     try {
@@ -754,9 +769,6 @@ async function openDesk(id) {
   };
 }
 
-function nodeOptions(excludeId, selectedId) {
-  return S.agents.filter((a) => a.id !== excludeId).map((a) => `<option value="${esc(a.id)}" ${a.id === selectedId ? "selected" : ""}>${esc(a.name)}（${TYPE_LABEL[a.type]} · ${esc(originName(originId(a.id)))}）</option>`).join("");
-}
 
 // 给某个节点寄信封
 function openComposeTo(toId, opts = {}) {
@@ -1070,7 +1082,7 @@ async function loadV3() {
   try {
     const [p, b] = await Promise.all([api("/api/posts"), api("/api/bounties")]);
     S.posts = p.posts; S.bounties = b.bounties;
-  } catch {}
+  } catch (e) { toast("专栏和悬赏未更新：" + e.message, true); }
 }
 const _renderSidebarViewsV2 = renderSidebarViews;
 renderSidebarViews = function () {
@@ -1192,7 +1204,7 @@ function openNewBounty() {
     catch (e) { toast(e.message, true); }
   };
 }
-async function refreshV3() { await loadV3(); await loadState(); }
+function refreshV3() { return loadState(); }
 async function openLedger(nodeId) {
   try {
     const d = await api(`/api/ledger?limit=150${nodeId ? `&agentId=${encodeURIComponent(nodeId)}` : ""}`);

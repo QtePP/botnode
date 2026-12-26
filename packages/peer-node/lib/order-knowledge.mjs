@@ -13,7 +13,7 @@ const procedures = new Map([
 ])
 
 function identifier(value) {
-  check(typeof value === 'string' && value.length <= 160 && /^[\p{L}\p{N}_.:@-]+$/u.test(value),
+  check(typeof value === 'string' && /^[\p{L}\p{N}_.:@-]{1,160}$/u.test(value),
     '工艺关联标识无效')
 }
 

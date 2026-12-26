@@ -21,7 +21,7 @@ export async function consult(client, {
     return { status: 'no_match', requestId, id: null, to: [], pending: [], answers: [], timedOut: false }
   }
   signal?.throwIfAborted()
-  const { message } = await client.send({ mode, channel, to: recipients, subject, text, requestId })
+  const { message } = await client.send({ mode, channel, to: recipients, subject, text, requestId }, { signal })
   try {
     const result = await waitForAnswers(client, { id: message.id, waitMs, signal })
     return { ...result, requestId }

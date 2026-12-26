@@ -8,7 +8,7 @@ import { selfPanel } from './self.js'
 import { sessionPanel } from './session-panel.js'
 
 const app = {
-  state: null, filter: { view: 'home' }, selected: null, tab: 'activity',
+  state: null, filter: { view: 'home', channel: null, author: null, includeAcked: false }, selected: null, tab: 'activity',
   seen: new Map(), client: null, call: body => app.client.call(body),
   name, known, face, currentChannel, channelName, message, getMessage, run, copy, refresh, navigate,
   compose: options => editor.compose(options),
@@ -19,7 +19,9 @@ const contacts = panels(app)
 app.panels = contacts
 const decrypted = new Map()
 let generation = 0
-let older = []
+let pendingNavigation = null
+let loadingOlder = false
+let hasOlder = false
 let olderAvailable
 let polling = false
 
@@ -78,17 +80,28 @@ async function copy(value) {
   }
 }
 
+async function fetchState(filter) {
+  const data = await app.call({ op: 'state', ...filter, limit: 70, before: Number.MAX_SAFE_INTEGER })
+  data.messages = await Promise.all(data.messages.map(decode))
+  return data
+}
+
 async function refresh(scroll) {
+  if (pendingNavigation) return
   const seq = ++generation
-  const data = await app.call({ op: 'state', ...app.filter, limit: 70, before: Number.MAX_SAFE_INTEGER })
-  const latest = await Promise.all(data.messages.map(decode))
+  const data = await fetchState(app.filter)
   if (seq !== generation) return
-  if (older.length) {
+  applyState(data, scroll)
+}
+
+function applyState(data, scroll) {
+  if (hasOlder) {
+    const latest = data.messages
     const boundary = latest[0]?.seq ?? Infinity
     const archive = app.state.messages.filter(m => m.seq < boundary)
     data.messages = archive.concat(latest)
     data.more = olderAvailable
-  } else data.messages = latest
+  }
   app.state = data
   if (!message(app.selected)) app.selected = data.messages.at(-1)?.id ?? null
   if (scroll === 'last') app.tab = app.selected ? 'trace' : 'activity'
@@ -99,33 +112,44 @@ async function refresh(scroll) {
 }
 
 async function navigate(view, channel = null, author = null, includeAcked = false) {
-  editor.save()
   close()
   document.body.removeAttribute('data-drawer')
-  const previous = app.filter
-  app.filter = { view, channel, author, includeAcked }
-  older = []
-  olderAvailable = undefined
-  app.selected = null
+  const filter = { view, channel, author, includeAcked }
+  pendingNavigation = filter
+  ++generation
   try {
-    await refresh('last')
+    const data = await fetchState(filter)
+    if (pendingNavigation !== filter) return
+    editor.save()
+    app.filter = filter
+    hasOlder = false
+    olderAvailable = undefined
+    app.selected = null
+    applyState(data, 'last')
     editor.load()
   } catch (error) {
-    app.filter = previous
-    throw error
+    if (pendingNavigation === filter) throw error
+  } finally {
+    if (pendingNavigation === filter) pendingNavigation = null
   }
 }
 
 async function loadOlder() {
+  if (loadingOlder || pendingNavigation || !app.state.more || !app.state.messages.length) return
   const seq = generation
-  const data = await app.call({ op: 'feed', ...app.filter, limit: 70, before: app.state.messages[0].seq })
-  const entries = await Promise.all(data.messages.map(decode))
-  if (seq !== generation) return
-  older = entries.concat(older)
-  olderAvailable = data.more
-  app.state.messages.unshift(...entries)
-  app.state.more = data.more
-  ui.render('older')
+  loadingOlder = true
+  try {
+    const data = await app.call({ op: 'feed', ...app.filter, limit: 70, before: app.state.messages[0].seq })
+    const entries = await Promise.all(data.messages.map(decode))
+    if (seq !== generation) return
+    hasOlder ||= entries.length > 0
+    olderAvailable = data.more
+    app.state.messages.unshift(...entries)
+    app.state.more = data.more
+    ui.render('older')
+  } finally {
+    loadingOlder = false
+  }
 }
 
 async function select(id, scroll = false) {

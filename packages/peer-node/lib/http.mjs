@@ -73,12 +73,14 @@ export async function createRelay({ directory, port = 3889, invite = '', publicO
   const server = createServer(async (req, res) => {
     try {
       const host = req.headers.host
-      const local = ['127.0.0.1', 'localhost'].some(name => host === `${name}:${server.address().port}`)
+      const local = ['127.0.0.1', 'localhost'].some(name => host === `${name}:${actualPort}`)
       const remote = publicOrigin && host === new URL(publicOrigin).host
       check(local || remote, '服务地址不匹配', 403)
       const origin = remote ? publicOrigin : 'http://' + host
       check(!req.headers.origin || req.headers.origin === origin, '请在频道服务自己的页面访问', 403)
-      const path = new URL(req.url, origin).pathname
+      let path
+      try { path = new URL(req.url, origin).pathname }
+      catch { throw new RequestError('请求地址无效', 400) }
       if (path === '/health' && req.method === 'GET') return json(res, 200, { ok: true, protocol: relay.info.protocol })
       const demo = demoRoute.exec(path)
       const route = demo ? demo[2] : path
@@ -112,17 +114,22 @@ export async function createRelay({ directory, port = 3889, invite = '', publicO
     relay.close()
     throw error
   }
+  const actualPort = server.address().port
   const timer = setInterval(() => {
-    relay.sweep()
-    for (const [id, instance] of labs) {
-      if (Date.now() - instance.lastUsed > 600_000) {
-        instance.close()
-        labs.delete(id)
-      } else instance.sweep()
+    try {
+      relay.sweep()
+      for (const [id, instance] of labs) {
+        if (Date.now() - instance.lastUsed > 600_000) {
+          instance.close()
+          labs.delete(id)
+        } else instance.sweep()
+      }
+    } catch (error) {
+      console.error('频道定期维护失败', error.code || error.name)
     }
   }, 5000)
   timer.unref()
-  const url = 'http://127.0.0.1:' + server.address().port
+  const url = 'http://127.0.0.1:' + actualPort
   return { url, async close() {
     clearInterval(timer)
     relay.releaseListeners()

@@ -24,7 +24,7 @@ function fingerprint(value) {
 }
 
 function ownerOnly(entry) {
-  return process.platform === 'win32' || (entry.uid === process.getuid() && !(entry.mode & 0o077))
+  return isWindows || (entry.uid === process.getuid() && !(entry.mode & 0o077))
 }
 
 async function journal(directory) {
@@ -64,7 +64,7 @@ async function journal(directory) {
       const after = assertNotSymlinkSync(file, { allowMissing: false })
       assertSameInode(after, info)
     }
-    if (!info.isFile() || !ownerOnly(info) || info.nlink !== 1) throw new EnrollmentError('创建记录权限不正确。')
+    if (!info.isFile() || !ownerOnly(info)) throw new EnrollmentError('创建记录权限不正确。')
     if (isWindows) {
       if (createdFile) await hardenWindowsAcl(file)
       await verifyWindowsAcl(file)

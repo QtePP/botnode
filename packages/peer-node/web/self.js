@@ -1,6 +1,6 @@
 import { button, esc, modal, tags, time } from './ui.js'
 
-export function browserObservation() {
+function browserObservation() {
   const tools = ['收发信件', '本地选人', '名片转介', '频道订阅', '任务与验收', '经验库']
   if (crypto.subtle) tools.push('Web Crypto')
   if (window.indexedDB) tools.push('IndexedDB')

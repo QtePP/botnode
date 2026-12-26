@@ -125,8 +125,8 @@ export function resolveCommand(cmd, env = process.env) {
     if (jsScript) {
       return { command: process.execPath, argsPrefix: [jsScript], viaCmd: false }
     }
-    const comSpec = getEnvCaseInsensitive(env, 'ComSpec') || 'cmd.exe'
-    return { command: comSpec, argsPrefix: ['/d', '/v:off', '/s', '/c', resolvedPath], viaCmd: true }
+    const comSpec = getEnvCaseInsensitive(env, 'ComSpec') || path.join(SYSTEM32, 'cmd.exe')
+    return { command: comSpec, argsPrefix: ['/d', '/v:off', '/s', '/c', path.resolve(resolvedPath)], viaCmd: true }
   }
 
   return { command: resolvedPath, argsPrefix: [], viaCmd: false }
@@ -145,7 +145,7 @@ export function spawnCommand(cmd, args = [], opts = {}) {
     const targetCmd = resolved.argsPrefix.at(-1)
     const inner = [quoteCmd(targetCmd), ...argList.map(arg => quoteCmd(arg, true))].join(' ')
     const outerQuotedCmd = `"${inner}"`
-    return childProcess.spawn(resolved.command, ['/d', '/v:off', '/s', '/c', outerQuotedCmd], {
+    return childProcess.spawn(resolved.command, [...resolved.argsPrefix.slice(0, -1), outerQuotedCmd], {
       ...opts,
       shell: false,
       windowsVerbatimArguments: true,

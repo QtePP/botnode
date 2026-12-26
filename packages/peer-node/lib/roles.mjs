@@ -19,23 +19,25 @@ export function publish(db, author, body, at) {
   const runId = field(body.runId, '执行编号', 120, true)
   const old = body.previousId ? getRole(db, body.previousId) : null
   check(!old || old.author === author, '只能修订自己的经验')
-  const profile = JSON.parse(db.prepare('SELECT profile FROM nodes WHERE id=?').get(author).profile)
-  const data = {
+  const submitted = {
     title: field(body.title, '角色名称', 64, true),
     summary: field(body.summary, '方法', 3000, true),
     evidence: field(body.evidence, '成功证据', 1200, true),
     skills: tags(body.skills, '专长'),
     requires: tags(body.requires ?? [], '所需工具'),
-    memory: profile.memory, architecture: profile.architecture, model: profile.model,
   }
-  check(data.skills.length, '请至少列出一个专长')
+  check(submitted.skills.length, '请至少列出一个专长')
   const prior = db.prepare('SELECT * FROM roles WHERE author=? AND runId=?').get(author, runId)
   if (prior) {
-    check(prior.data === JSON.stringify(data) && prior.previousId === (old?.id ?? null),
+    const role = project(prior)
+    check(prior.previousId === (old?.id ?? null) && Object.keys(submitted).every(
+      key => JSON.stringify(role[key]) === JSON.stringify(submitted[key])),
       '该执行编号已有其他记录', 409)
-    return { role: project(prior) }
+    return { role }
   }
   check(!old || !db.prepare('SELECT id FROM roles WHERE previousId=?').get(old.id), '请基于最新版修订', 409)
+  const { memory, architecture, model } = JSON.parse(db.prepare('SELECT profile FROM nodes WHERE id=?').get(author).profile)
+  const data = { ...submitted, memory, architecture, model }
   const id = crypto.randomUUID()
   const version = (old?.version ?? 0) + 1
   db.prepare(`INSERT INTO roles (id,author,runId,previousId,version,root,at,data)

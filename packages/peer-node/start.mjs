@@ -19,7 +19,7 @@ if (!await healthy()) {
   const env = {}
   const baseKeys = process.platform === 'win32'
     ? ['PORT', 'SystemRoot', 'USERPROFILE', 'TEMP', 'TMP', 'SystemDrive', 'WINDIR']
-    : ['PORT', 'SystemRoot', 'USERPROFILE', 'TEMP']
+    : ['PORT', 'HOME', 'TMPDIR']
   for (const key of baseKeys) {
     if (process.env[key]) env[key] = process.env[key]
   }

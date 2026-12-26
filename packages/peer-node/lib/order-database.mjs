@@ -1,86 +1,24 @@
 import { DatabaseSync } from 'node:sqlite'
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { atomic, check } from './store.mjs'
 import { configureResources, installResources } from './order-resources.mjs'
 import { installKnowledge } from './order-knowledge.mjs'
 import {
-  NOFOLLOW_FLAGS,
-  assertNotSymlinkSync,
-  assertSameInode,
+  privateEntry,
+  privateSqlitePath,
   hardenWindowsAclSync,
   isWindows,
   renameWithRetrySync,
-  verifyWindowsAclSync,
 } from './fs-security.mjs'
 
-function privateEntry(info, targetPath) {
-  if (isWindows) {
-    try {
-      verifyWindowsAclSync(targetPath, info)
-    } catch {
-      check(false, '工单数据仅供当前用户访问')
-    }
-    return
-  }
-  check(info.uid === process.getuid() && !(info.mode & 0o077), '工单数据仅供当前用户访问')
-}
+const permissions = '工单数据仅供当前用户访问'
 
 function location(directory) {
   check(typeof directory === 'string' && directory.trim(), '请指定宿主工单目录')
   if (directory === ':memory:') return directory
-  const dirBefore = assertNotSymlinkSync(directory, { allowMissing: true, expectDir: true })
-  const createdDir = !dirBefore && Boolean(mkdirSync(directory, { recursive: true, mode: 0o700 }))
-  if (isWindows && createdDir) hardenWindowsAclSync(directory, { isDir: true })
-  const root = lstatSync(directory)
-  check(root.isDirectory(), '工单目录无效')
-  privateEntry(root, directory)
-  const path = join(directory, 'orders.sqlite')
-  let dbBefore = assertNotSymlinkSync(path, { allowMissing: true })
-  let createdFile = false
-  let fd
-  if (!dbBefore) {
-    try {
-      fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | NOFOLLOW_FLAGS, 0o600)
-      createdFile = true
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error
-      dbBefore = assertNotSymlinkSync(path, { allowMissing: false })
-      fd = openSync(path, constants.O_RDWR | NOFOLLOW_FLAGS, 0o600)
-    }
-  } else {
-    fd = openSync(path, constants.O_RDWR | NOFOLLOW_FLAGS, 0o600)
-  }
-  try {
-    const st = fstatSync(fd)
-    check(st.isFile() && st.nlink === 1, '工单库文件无效')
-    if (dbBefore) {
-      assertSameInode(dbBefore, st)
-    } else {
-      const after = assertNotSymlinkSync(path, { allowMissing: false })
-      assertSameInode(after, st)
-    }
-    if (isWindows && createdFile) {
-      hardenWindowsAclSync(path)
-      privateEntry(fstatSync(fd), path)
-    } else {
-      privateEntry(st, path)
-    }
-  } finally {
-    closeSync(fd)
-  }
-  return path
+  return privateSqlitePath(directory, 'orders.sqlite', check, permissions, '工单库文件无效')
 }
 
 // This host-owned file can be shared by multiple expert identities. No alterations
@@ -166,7 +104,7 @@ export function writeOrderView(file, data) {
   check(isWindows ? path.toLowerCase().endsWith('.json') : path.endsWith('.json'), '视图只可写入专用 JSON 文件')
   try {
     const previous = lstatSync(path)
-    privateEntry(previous, path)
+    privateEntry(previous, path, check, permissions)
     check(previous.isFile() && previous.nlink === 1 && previous.size <= 1024 * 1024, '已有路径不是工单视图')
     const old = JSON.parse(readFileSync(path, 'utf8'))
     check(old?.schema === data.schema && old.expert === data.expert, '工单视图不能覆盖其他文件')

@@ -117,7 +117,7 @@ export async function seal(text, participants) {
   const header = sealedHeader(participants.map(person => person.id))
   const message = new GeneralEncrypt(encoder.encode(text)).setProtectedHeader(header)
   for (const participant of participants) {
-    if (participant.signKey && participant.id !== await identityId(participant.signKey, participant.boxKey)) {
+    if (!participant.signKey || participant.id !== await identityId(participant.signKey, participant.boxKey)) {
       throw new Error('收件人 ID 与公钥不匹配')
     }
     const key = await importBoxKey(participant.boxKey)
@@ -144,8 +144,8 @@ export function validateSealed(jwe, participantIds) {
   return true
 }
 
-export async function unseal(jwe, identity) {
-  validateSealed(jwe, jwe.recipients.map(recipient => recipient.header.kid))
+export async function unseal(jwe, identity, expectedIds = jwe.recipients.map(recipient => recipient.header.kid)) {
+  validateSealed(jwe, expectedIds)
   const own = jwe.recipients.find(recipient => recipient.header.kid === identity.id)
   if (!own) throw new Error('当前节点不在密信名单内')
   const { plaintext } = await generalDecrypt({ ...jwe, recipients: [own] }, identity.boxPrivate, {

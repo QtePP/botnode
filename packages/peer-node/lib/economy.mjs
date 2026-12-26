@@ -105,13 +105,6 @@ export function registerWallet(db, node, parent, at) {
 }
 
 export function reserveChild(db, issuer, digest, at, expiresAt) {
-  check(expiresAt > at, '出生凭证已过期')
-  const previous = db.prepare('SELECT * FROM child_funds WHERE digest=?').get(digest)
-  if (previous) {
-    check(previous.issuer === issuer && previous.expires === expiresAt && previous.closedAt === null,
-      '培养凭证已使用', 409)
-    return
-  }
   const wallet = account(db, issuer)
   check(wallet.availableForChild >= childCost, '培养实习生需要 4 点可用的独立任务收入', 409)
   const ref = crypto.randomUUID()
@@ -122,7 +115,7 @@ export function reserveChild(db, issuer, digest, at, expiresAt) {
 
 export function fundChild(db, digest, child, at) {
   const fund = db.prepare('SELECT * FROM child_funds WHERE digest=?').get(digest)
-  if (!fund || fund.child === child) return
+  if (!fund) return // Unfunded tickets do not reserve credits.
   check(fund.closedAt === null && fund.expires > at, '培养凭证已失效', 409)
   check(db.prepare('SELECT 1 FROM nodes WHERE id=? AND parent=?').get(child, fund.issuer),
     '实习生与凭证的创建者不一致', 403)
@@ -182,8 +175,12 @@ function visibleJob(row, viewer) {
   return job
 }
 
-export function status(db, viewer) {
+export function walletView(db, viewer) {
   const { balance, held, earned, availableForChild } = account(db, viewer)
+  return { balance, held, earned, availableForChild, childCost }
+}
+
+export function status(db, viewer) {
   const jobs = db.prepare(`SELECT * FROM jobs WHERE issuer=? OR worker=? OR target=? OR
     channel IN (SELECT channel FROM subscriptions WHERE node=?) ORDER BY rowid DESC`)
     .all(viewer, viewer, viewer, viewer).map(job => visibleJob(job, viewer))
@@ -194,7 +191,7 @@ export function status(db, viewer) {
     WHERE t.issuer=? OR t.worker=? ORDER BY t.rowid DESC LIMIT 100`).all(viewer, viewer)
   const children = db.prepare(`SELECT n.id,n.name,n.born AS at,CASE WHEN c.child IS NULL THEN 0 ELSE ? END AS amount
     FROM nodes n LEFT JOIN child_funds c ON n.id=c.child WHERE n.parent=? ORDER BY n.rowid DESC`).all(childCost, viewer)
-  return { wallet: { balance, held, earned, availableForChild, childCost },
+  return { wallet: walletView(db, viewer),
     jobs, thanks, ledger, children, standing: standing(db, viewer), totals: totals(db) }
 }
 
@@ -320,7 +317,7 @@ function change(db, viewer, job, body, at) {
     return
   }
   check(action === 'approve' || action === 'reject', '任务操作无效')
-  check(viewer === issuer && viewer !== worker, '只有委托方可以验收', 403)
+  check(viewer === issuer, '只有委托方可以验收', 403)
   const note = field(body.note, '验收说明', 600, true)
   const next = action === 'approve' ? 'approved' : 'rejected'
   if (status === next && job.note === note) return
