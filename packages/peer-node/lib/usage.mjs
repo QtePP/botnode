@@ -1,9 +1,10 @@
 import { peerEnv } from './env.mjs'
-import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
-import { mkdtemp, rmdir } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
+import { rmWithRetry } from './fs-security.mjs'
+import { WIN_ENV_KEYS, killProcessTree, spawnCommand } from './win-exec.mjs'
 
 const source = 'Codex account/rateLimits/read'
 const macApp = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
@@ -43,48 +44,60 @@ export function codexWindows(result, now = Date.now()) {
 export async function codexQuota() {
   const cli = peerEnv('PEER_NODE_CODEX_BINARY') || (process.platform === 'darwin' ? macApp : 'codex')
   const cwd = await mkdtemp(join(tmpdir(), 'peer-node-usage-'))
-  const child = spawn(cli, ['app-server', '--stdio'], {
-    cwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
-    env: Object.fromEntries(['HOME','PATH','TMPDIR','USERPROFILE','SystemRoot','LOCALAPPDATA','APPDATA','TEMP','TMP']
-      .filter(name => process.env[name]).map(name => [name, process.env[name]])),
-  })
-  const closed = new Promise(resolve => child.once('close', resolve))
-  const lines = createInterface({ input: child.stdout })
-  let failure = '客户端未提供可核验的用量'
-  const timeout = setTimeout(() => {
-    failure = '读取账户用量超时'
-    lines.close()
-  }, 12000)
-  child.on('error', () => { failure = '无法启动 Codex 客户端'; lines.close() })
-  child.stdin.on('error', () => lines.close())
-  const send = obj => child.stdin.write(JSON.stringify(obj) + '\n')
   try {
-    send({ id: 1, method: 'initialize', params: {
-      clientInfo: { name: 'peer_node_quota', title: 'PeerNode usage reader', version: '1.0.0' },
-      capabilities: { experimentalApi: false },
-    } })
-    let ready = false
-    for await (const line of lines) {
-      const msg = JSON.parse(line)
-      if (msg.error && (msg.id === 1 || msg.id === 2)) break
-      if (msg.id === 1 && !ready && msg.result?.userAgent) {
-        ready = true
-        send({ method: 'initialized' })
-        send({ id: 2, method: 'account/rateLimits/read' })
-      } else if (msg.id === 2 && ready) return codexWindows(msg.result)
+    const envKeys = [...new Set(['HOME', 'PATH', 'TMPDIR', 'CODEX_HOME', ...WIN_ENV_KEYS])]
+    const env = Object.fromEntries(envKeys.filter(name => process.env[name]).map(name => [name, process.env[name]]))
+    let child
+    try {
+      child = spawnCommand(cli, ['app-server', '--stdio'], {
+        cwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env,
+      })
+    } catch {
+      return unknown('无法启动 Codex 客户端', Date.now())
     }
-  } catch {
-    failure = '客户端额度响应无效'
+    const closed = new Promise(resolve => child.once('close', resolve))
+    const lines = createInterface({ input: child.stdout })
+    let failure = '客户端未提供可核验的用量'
+    const timeout = setTimeout(() => {
+      failure = '读取账户用量超时'
+      lines.close()
+      killProcessTree(child)
+    }, 12000)
+    child.on('error', () => { failure = '无法启动 Codex 客户端'; lines.close() })
+    child.stdin.on('error', () => lines.close())
+    const send = obj => child.stdin.write(JSON.stringify(obj) + '\n')
+    try {
+      send({ id: 1, method: 'initialize', params: {
+        clientInfo: { name: 'peer_node_quota', title: 'PeerNode usage reader', version: '1.0.0' },
+        capabilities: { experimentalApi: false },
+      } })
+      let ready = false
+      for await (const line of lines) {
+        const msg = JSON.parse(line)
+        if (msg.error && (msg.id === 1 || msg.id === 2)) break
+        if (msg.id === 1 && !ready && msg.result?.userAgent) {
+          ready = true
+          send({ method: 'initialized' })
+          send({ id: 2, method: 'account/rateLimits/read' })
+        } else if (msg.id === 2 && ready) return codexWindows(msg.result)
+      }
+    } catch {
+      failure = '客户端额度响应无效'
+    } finally {
+      clearTimeout(timeout)
+      lines.close()
+      child.stdin.end()
+      const terminate = setTimeout(
+        () => (process.platform === 'win32' ? killProcessTree(child) : child.kill('SIGTERM')),
+        1000
+      )
+      const force = setTimeout(() => killProcessTree(child), 3000)
+      await closed
+      clearTimeout(terminate)
+      clearTimeout(force)
+    }
+    return unknown(failure, Date.now())
   } finally {
-    clearTimeout(timeout)
-    lines.close()
-    child.stdin.end()
-    const terminate = setTimeout(() => child.kill('SIGTERM'), 1000)
-    const force = setTimeout(() => child.kill('SIGKILL'), 3000)
-    await closed
-    clearTimeout(terminate)
-    clearTimeout(force)
-    await rmdir(cwd).catch(() => {})
+    await rmWithRetry(cwd, { recursive: true, force: true })
   }
-  return unknown(failure, Date.now())
 }

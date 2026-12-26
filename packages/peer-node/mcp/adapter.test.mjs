@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { connect } from '../web/client.js'
 import { createIdentity } from '../web/identity.js'
+import { hardenWindowsAcl, verifyWindowsAcl } from '../lib/fs-security.mjs'
 import { createRelay } from '../lib/http.mjs'
 import { readPool } from '../lib/pool.mjs'
 
@@ -19,14 +20,22 @@ const adapter = fileURLToPath(new URL('server.mjs', import.meta.url))
 
 async function setup(t, kind = 'bot') {
   const directory = await mkdtemp(join(tmpdir(), 'peer-node-mcp-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const relay = await createRelay({ directory: ':memory:', port: 0 })
   t.after(() => relay.close())
   const key = join(directory, 'participant.json')
-  const env = { PEER_NODE_SERVER: relay.url, PEER_NODE_KEY: key }
+  const winEnv = process.platform === 'win32'
+    ? {
+        SystemRoot: process.env.SystemRoot || 'C:\\Windows',
+        USERPROFILE: process.env.USERPROFILE || tmpdir(),
+        TEMP: process.env.TEMP || tmpdir(),
+        TMP: process.env.TMP || tmpdir(),
+      }
+    : {}
+  const env = { ...winEnv, PEER_NODE_SERVER: relay.url, PEER_NODE_KEY: key }
   const target = ['--server', relay.url, '--key', key]
-  await exec(process.execPath, [cli, 'join', ...target, '--origin', '临时工作区', '--name', '问询者', '--kind', kind], { env })
-  await exec(process.execPath, [cli, 'offline', ...target], { env })
+  await exec(process.execPath, [cli, 'join', ...target, '--origin', '临时工作区', '--name', '问询者', '--kind', kind], { env, windowsHide: true })
+  await exec(process.execPath, [cli, 'offline', ...target], { env, windowsHide: true })
   const owner = JSON.parse(await readFile(key, 'utf8'))
   const expert = await connect(relay.url, await createIdentity())
   await expert.join({ name: '视觉节点', origin: '演练云端', kind: 'bot', env: 'cloud', tools: ['抽帧'] })
@@ -422,7 +431,13 @@ test('opt-in MCP apprentice uses independently earned credits once and stays off
   assert.equal(earned.wallet.balance, 22)
   assert.equal(earned.standing[0].wins, 1)
   const dir = env.PEER_NODE_CHILD_DIR
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
+    await exec(icacls, [dir, '/grant', '*S-1-1-0:(OI)(CI)R'], { windowsHide: true })
+    await tool('node_apprentice', profile, true)
+    await exec(icacls, [dir, '/remove:g', '*S-1-1-0'], { windowsHide: true })
+    await hardenWindowsAcl(dir, { isDir: true })
+  } else {
     await chmod(dir, 0o755)
     await tool('node_apprentice', profile, true)
     await chmod(dir, 0o700)
@@ -450,7 +465,10 @@ test('opt-in MCP apprentice uses independently earned credits once and stays off
   assert.equal(after.ledger.filter(item => item.kind === 'child_fund').length, 1)
   assert.deepEqual((await readdir(dir)).filter(name => name.endsWith('.json')), [child.id + '.json'])
   const file = join(dir, child.id + '.json')
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    await verifyWindowsAcl(dir)
+    await verifyWindowsAcl(file)
+  } else {
     assert.equal((await stat(dir)).mode & 0o777, 0o700)
     assert.equal((await stat(file)).mode & 0o777, 0o600)
   }
@@ -600,7 +618,7 @@ test('MCP refreshes the configured synthetic host pool on self and real wake onl
 test('adapter refuses missing, symlinked and overexposed keys without printing file contents or paths', async t => {
   const { key, env } = await setup(t)
   async function reject(path) {
-    const options = { env: { ...env, PEER_NODE_KEY: path }, timeout: 5000 }
+    const options = { env: { ...env, PEER_NODE_KEY: path }, timeout: 5000, windowsHide: true }
     await assert.rejects(exec(process.execPath, [adapter], options), error => {
       assert.equal(error.code, 1)
       assert.equal(error.stdout, '')
@@ -610,7 +628,11 @@ test('adapter refuses missing, symlinked and overexposed keys without printing f
     })
   }
   await reject('')
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
+    await exec(icacls, [key, '/grant', '*S-1-1-0:R'], { windowsHide: true })
+    await reject(key)
+  } else {
     await symlink(key, key + '.symlink')
     await reject(key + '.symlink')
     await chmod(key, 0o644)

@@ -1,19 +1,39 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { plazaConfig } from "../config.mjs";
 
+const isWindows = process.platform === "win32";
+const systemRoot = process.env.SystemRoot || "C:\\Windows";
+const system32 = join(systemRoot, "System32");
+
+function hardenSnapshotOnWindows(file) {
+  if (!isWindows) return;
+  const stdout = execFileSync(join(system32, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true,
+  });
+  const match = stdout.trim().split(/\r?\n/)[0]?.match(/^"[^"]+","(S-1-\d+(?:-\d+)+)"$/);
+  assert.ok(match, "failed to resolve current Windows SID");
+  execFileSync(join(system32, "icacls.exe"), [file, "/inheritance:r", "/grant:r", `*${match[1]}:F`], {
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true,
+  });
+}
+
 async function sandbox(t, stop) {
   const dir = await mkdtemp(join(tmpdir(), "peernode-plaza-"));
   t.after(async () => {
     await stop?.();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   return dir;
 }
@@ -43,24 +63,42 @@ test("Plaza resolves the sibling relay and preserves an existing bridge identity
 
 for (const legacy of [false, true]) {
   const schema = legacy ? "botnode.orders/1" : "peernode.orders/1";
-  test(`Plaza serves ${schema} on loopback only`, { skip: process.platform === "win32" }, async t => {
+  test(`Plaza serves ${schema} on loopback only`, async t => {
     let child, exited;
     const home = await sandbox(t, async () => {
-      if (child?.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      if (child?.exitCode === null && child.signalCode === null) {
+        if (isWindows && child.pid) {
+          try {
+            execFileSync(join(system32, "taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], {
+              stdio: "ignore",
+              windowsHide: true,
+            });
+          } catch {}
+        } else {
+          child.kill("SIGTERM");
+        }
+      }
       await exited;
     });
     const file = join(home, "snapshot.json");
     const env = {
-      HOME: home, PATH: dirname(process.execPath) + ":/usr/bin:/bin", DATA_DIR: join(home, "data"),
-      PORT: "0", HOST: "127.0.0.2", OPEN_BROWSER: "0",
+      HOME: home,
+      PATH: [dirname(process.execPath), ...(isWindows ? [system32] : ["/usr/bin", "/bin"])].join(delimiter),
+      DATA_DIR: join(home, "data"),
+      PORT: "0",
+      HOST: "127.0.0.2",
+      OPEN_BROWSER: "0",
       PEERNODE_ORDER_VIEW: legacy ? "" : file,
       BOTNODE_ORDER_VIEW: legacy ? file : join(home, "missing.json"),
+      ...(isWindows ? { USERPROFILE: home, SystemRoot: systemRoot, TEMP: home, TMP: home } : {}),
     };
     assert.equal(plazaConfig(env, home).host, "127.0.0.1");
     assert.equal(plazaConfig(env, home).orderView, file);
     const snapshot = { schema, expert: "Fixture", generatedAt: Date.now(), orders: [], resources: {} };
     await writeFile(file, JSON.stringify(snapshot), { mode: 0o600 });
-    child = spawn("/bin/bash", [fileURLToPath(new URL("../start.sh", import.meta.url))], {
+    hardenSnapshotOnWindows(file);
+    const launcher = fileURLToPath(new URL(isWindows ? "../start.mjs" : "../start.sh", import.meta.url));
+    child = spawn(isWindows ? process.execPath : launcher, isWindows ? [launcher] : [], {
       cwd: home, env, stdio: ["ignore", "pipe", "pipe"],
     });
     exited = once(child, "close");

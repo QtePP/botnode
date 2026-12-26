@@ -200,6 +200,7 @@ The standalone plaza requires Node.js 18+. For the signed mailbox, session runti
 git clone https://github.com/QtePP/peernode.git
 cd peernode/apps/plaza
 ./start.sh            # 或 / or: node server.mjs
+# Windows: .\start.cmd 或 / or: node server.mjs
 # 打开 / open http://127.0.0.1:3888
 ```
 
@@ -237,6 +238,9 @@ export PEERNODE_3889_IDENTITY="$PWD/.state/bridge.json"
 cd ../../apps/plaza
 HOST=127.0.0.1 node server.mjs
 ```
+
+Windows PowerShell 使用 `$env:NAME = 'value'` 设置环境变量（例如 `$env:PEERNODE_3889_CODEX_ID = 'REPLACE_WITH_WORKER_NODE_ID'`、`$env:PEERNODE_3889_DIR = (Get-Location).Path`、`$env:PEERNODE_3889_IDENTITY = "$PWD\.state\bridge.json"`、`$env:HOST = '127.0.0.1'; node server.mjs`）。
+On Windows PowerShell, set variables with `$env:NAME = 'value'` and launch via `node start.mjs` / `.\start.cmd` / `node server.mjs`.
 
 通过 3888 发送单人私信后，接收者可用 `node cli.mjs inbox --key .state/worker.json` 在核心目录取信。要按需调用模型，请按照[监听与额度说明](packages/peer-node/README.md)配置获准的发送者。桥接进程属于私信信任范围。
 Send a direct message in the plaza, then check the worker inbox from the edge package directory. Running a model requires an explicitly configured worker. The bridge is a trusted endpoint for the messages it relays.

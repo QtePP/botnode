@@ -269,7 +269,15 @@ async function exercise(t, dsh, scenario) {
 test('signed orders use the DSH AgentLoop, current-step self observation and native guards',
   { skip: !checkout, timeout: 15_000 }, async t => {
     const env = process.env
-    process.env = { PATH: '' }
+    process.env = process.platform === 'win32'
+      ? {
+          PATH: '',
+          SystemRoot: env.SystemRoot || 'C:\\Windows',
+          USERPROFILE: env.USERPROFILE || '',
+          TEMP: env.TEMP || '',
+          TMP: env.TMP || '',
+        }
+      : { PATH: '' }
     t.after(() => { process.env = env })
     const dsh = await kernel()
     for (const scenario of ['success', 'revision', 'revocation']) {

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { decodeJwt } from 'jose'
 import { openOrderDesk } from '../lib/order-desk.mjs'
+import { hardenWindowsAclSync } from '../lib/fs-security.mjs'
 import { openRelay } from '../lib/relay.mjs'
 import { connect } from '../web/client.js'
 import { createIdentity } from '../web/identity.js'
@@ -30,6 +31,7 @@ function checkFiles(directory, identities) {
 test('five senders, 100 durable orders, eight builders and one reply per original after a lost send response',
   { timeout: 60_000 }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'bot-order-batch-'))
+    hardenWindowsAclSync(directory, { isDir: true })
     const builders = []
     let desk, relay, expert, senders, loseResponse = false, now = Date.now()
     function close() {

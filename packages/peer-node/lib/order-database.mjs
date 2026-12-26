@@ -7,7 +7,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -16,31 +15,68 @@ import { randomUUID } from 'node:crypto'
 import { atomic, check } from './store.mjs'
 import { configureResources, installResources } from './order-resources.mjs'
 import { installKnowledge } from './order-knowledge.mjs'
+import {
+  NOFOLLOW_FLAGS,
+  assertNotSymlinkSync,
+  assertSameInode,
+  hardenWindowsAclSync,
+  isWindows,
+  renameWithRetrySync,
+  verifyWindowsAclSync,
+} from './fs-security.mjs'
 
-function privateEntry(info) {
-  check(
-    process.platform === 'win32' || (info.uid === process.getuid() && !(info.mode & 0o077)),
-    '工单数据仅供当前用户访问'
-  )
+function privateEntry(info, targetPath) {
+  if (isWindows) {
+    try {
+      verifyWindowsAclSync(targetPath, info)
+    } catch {
+      check(false, '工单数据仅供当前用户访问')
+    }
+    return
+  }
+  check(info.uid === process.getuid() && !(info.mode & 0o077), '工单数据仅供当前用户访问')
 }
 
 function location(directory) {
   check(typeof directory === 'string' && directory.trim(), '请指定宿主工单目录')
   if (directory === ':memory:') return directory
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const dirBefore = assertNotSymlinkSync(directory, { allowMissing: true, expectDir: true })
+  const createdDir = !dirBefore && Boolean(mkdirSync(directory, { recursive: true, mode: 0o700 }))
+  if (isWindows && createdDir) hardenWindowsAclSync(directory, { isDir: true })
   const root = lstatSync(directory)
   check(root.isDirectory(), '工单目录无效')
-  privateEntry(root)
+  privateEntry(root, directory)
   const path = join(directory, 'orders.sqlite')
-  const fd = openSync(
-    path,
-    constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    0o600
-  )
+  let dbBefore = assertNotSymlinkSync(path, { allowMissing: true })
+  let createdFile = false
+  let fd
+  if (!dbBefore) {
+    try {
+      fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | NOFOLLOW_FLAGS, 0o600)
+      createdFile = true
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      dbBefore = assertNotSymlinkSync(path, { allowMissing: false })
+      fd = openSync(path, constants.O_RDWR | NOFOLLOW_FLAGS, 0o600)
+    }
+  } else {
+    fd = openSync(path, constants.O_RDWR | NOFOLLOW_FLAGS, 0o600)
+  }
   try {
     const st = fstatSync(fd)
     check(st.isFile() && st.nlink === 1, '工单库文件无效')
-    privateEntry(st)
+    if (dbBefore) {
+      assertSameInode(dbBefore, st)
+    } else {
+      const after = assertNotSymlinkSync(path, { allowMissing: false })
+      assertSameInode(after, st)
+    }
+    if (isWindows && createdFile) {
+      hardenWindowsAclSync(path)
+      privateEntry(fstatSync(fd), path)
+    } else {
+      privateEntry(st, path)
+    }
   } finally {
     closeSync(fd)
   }
@@ -127,10 +163,10 @@ export function openOrderDatabase(directory, limits) {
 
 export function writeOrderView(file, data) {
   const path = resolve(file)
-  check(path.endsWith('.json'), '视图只可写入专用 JSON 文件')
+  check(isWindows ? path.toLowerCase().endsWith('.json') : path.endsWith('.json'), '视图只可写入专用 JSON 文件')
   try {
     const previous = lstatSync(path)
-    privateEntry(previous)
+    privateEntry(previous, path)
     check(previous.isFile() && previous.nlink === 1 && previous.size <= 1024 * 1024, '已有路径不是工单视图')
     const old = JSON.parse(readFileSync(path, 'utf8'))
     check(old?.schema === data.schema && old.expert === data.expert, '工单视图不能覆盖其他文件')
@@ -144,7 +180,8 @@ export function writeOrderView(file, data) {
   try {
     writeFileSync(temp, content, { flag: 'wx', mode: 0o600 })
     created = true
-    renameSync(temp, path)
+    if (isWindows) hardenWindowsAclSync(temp)
+    renameWithRetrySync(temp, path)
     created = false
   } finally {
     if (created) unlinkSync(temp)

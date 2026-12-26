@@ -1,12 +1,49 @@
 #!/usr/bin/env node
 // PeerNode 通信广场 (Agent Plaza) — zero-dependency local HTTP + SSE server. Node.js 18+.
+import { execFileSync } from "node:child_process";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { plazaConfig } from "./config.mjs";
-import { localOrderRequest, serveOrders } from "./order-view.mjs";
+import { getWindowsUserSidSync, verifyWindowsAclSync, localOrderRequest, serveOrders } from "./order-view.mjs";
+
+const isWindows = process.platform === "win32";
+const SYSTEM32 = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
+const ICACLS_EXE = path.join(SYSTEM32, "icacls.exe");
+const RETRYABLE_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+function readSecretFileSync(filePath) {
+  let lst;
+  try { lst = fs.lstatSync(filePath); }
+  catch (err) { if (err.code === "ENOENT") return null; throw err; }
+  if (!lst.isFile()) throw new Error("expected a regular secret file");
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fd = fs.openSync(filePath, O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0));
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.dev !== lst.dev || st.ino !== lst.ino) throw new Error("secret file changed");
+    if (isWindows) verifyWindowsAclSync(filePath);
+    else if (st.uid !== process.geteuid() || (st.mode & 0o077)) throw new Error("unsafe secret file permissions");
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function hardenSecretFileSync(filePath) {
+  const sid = getWindowsUserSidSync();
+  const resolved = path.resolve(filePath);
+  execFileSync(ICACLS_EXE, [resolved, "/inheritance:r", "/grant:r", `*${sid}:F`], {
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true,
+  });
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -86,10 +123,14 @@ let DATA_KEY = null;
 const KEY_FILE = path.join(DATA_DIR, ".plaza_key");
 function loadDataKey() {
   ensureDataDir();
-  if (fs.existsSync(KEY_FILE)) { DATA_KEY = Buffer.from(fs.readFileSync(KEY_FILE, "utf8").trim(), "hex"); if (DATA_KEY.length === 32) return; }
+  const existing = readSecretFileSync(KEY_FILE);
+  if (existing !== null) {
+    if (!/^[0-9a-f]{64}$/i.test(existing.trim())) throw new Error("invalid existing Plaza data key");
+    DATA_KEY = Buffer.from(existing.trim(), "hex");
+    return;
+  }
   DATA_KEY = crypto.randomBytes(32);
-  atomicWrite(KEY_FILE, DATA_KEY.toString("hex") + "\n");
-  try { fs.chmodSync(KEY_FILE, 0o600); } catch {}
+  atomicWrite(KEY_FILE, DATA_KEY.toString("hex") + "\n", { secret: true });
 }
 function encryptText(plain) {
   const iv = crypto.randomBytes(12);
@@ -273,10 +314,34 @@ function seedEnvelopes(st, t) {
 let state;
 let saveTimer = null;
 function ensureDataDir() { fs.mkdirSync(DATA_DIR, { recursive: true }); }
-function atomicWrite(file, content) {
-  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
-  fs.writeFileSync(tmp, content);
-  fs.renameSync(tmp, file);
+function atomicWrite(file, content, { secret = false } = {}) {
+  const tmp = `${file}.tmp-${crypto.randomUUID()}`;
+  const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
+  const fd = fs.openSync(tmp, O_WRONLY | O_CREAT | O_EXCL | (O_NOFOLLOW ?? 0), secret ? 0o600 : 0o666);
+  try {
+    try {
+      if (secret && isWindows) hardenSecretFileSync(tmp);
+      fs.writeFileSync(fd, content);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (!isWindows) {
+      fs.renameSync(tmp, file);
+      return;
+    }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmp, file);
+        return;
+      } catch (err) {
+        if (!RETRYABLE_RENAME_CODES.has(err?.code) || attempt >= 5) throw err;
+        sleepSync(25 * (attempt + 1));
+      }
+    }
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
+  }
 }
 function saveNow() {
   ensureDataDir();
@@ -298,13 +363,14 @@ function logEvent(type, payload) {
 let TOKEN = "";
 function loadToken() {
   ensureDataDir();
-  if (fs.existsSync(TOKEN_FILE)) {
-    TOKEN = fs.readFileSync(TOKEN_FILE, "utf8").trim();
-    if (TOKEN) return;
+  const existing = readSecretFileSync(TOKEN_FILE);
+  if (existing !== null) {
+    if (!existing.trim()) throw new Error("empty existing Plaza token");
+    TOKEN = existing.trim();
+    return;
   }
   TOKEN = "plaza_" + crypto.randomBytes(18).toString("hex");
-  atomicWrite(TOKEN_FILE, TOKEN + "\n");
-  try { fs.chmodSync(TOKEN_FILE, 0o600); } catch {}
+  atomicWrite(TOKEN_FILE, TOKEN + "\n", { secret: true });
 }
 function loadState() {
   ensureDataDir();
@@ -2118,7 +2184,13 @@ loadToken();
 loadDataKey();
 const fresh = loadState();
 server.on("error", (e) => {
-  if (e.code === "EADDRINUSE") { console.error(`端口 ${PORT} 已被占用。可改用：PORT=3890 ./start.sh`); process.exit(1); }
+  if (e.code === "EADDRINUSE") {
+    const hint = isWindows
+      ? "cmd: set \"PORT=3890\" && start.cmd  或 PowerShell: $env:PORT=3890; .\\start.cmd"
+      : "PORT=3890 ./start.sh";
+    console.error(`端口 ${PORT} 已被占用。可改用：${hint}`);
+    process.exit(1);
+  }
   throw e;
 });
 server.listen(PORT, HOST, () => {
@@ -2126,7 +2198,10 @@ server.listen(PORT, HOST, () => {
   console.log(`PeerNode 通信广场已启动: http://127.0.0.1:${port}  (监听 ${address}:${port})`);
   console.log(`${fresh ? "首次启动：已写入预置节点与频道。" : "已加载已有数据。"} 数据目录: ${DATA_DIR}`);
 });
+let shuttingDown = false;
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   try { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } saveNow(); } catch {}
   for (const r of sseClients) { try { r.end(); } catch {} }
   server.close(() => process.exit(0));
@@ -2134,3 +2209,4 @@ function shutdown() {
 }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+if (isWindows) process.on("SIGBREAK", shutdown);

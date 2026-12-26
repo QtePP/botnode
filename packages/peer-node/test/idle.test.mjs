@@ -12,7 +12,7 @@ const at = 1_800_000_000_000
 
 function fixture(t, directory = ':memory:') {
   const db = openStore(directory)
-  t.after(() => db.close())
+  t.after(() => { try { db.close() } catch {} })
   installEconomy(db)
   for (const id of ['reader','author','third','outsider']) {
     db.prepare(`INSERT INTO nodes(id,identity,name,kind,origin,born,profile,lastSeen)
@@ -33,8 +33,15 @@ function fixture(t, directory = ':memory:') {
 
 test('an interrupted wait replays the exact page, across inserts and restart, with no implicit acknowledgements', t => {
   const directory = mkdtempSync(pathJoin(tmpdir(),'peer-node-idle-'))
-  t.after(() => rmSync(directory,{recursive:true,force:true}))
+  const handles = []
+  t.after(() => {
+    for (const handle of handles) {
+      try { handle.close() } catch {}
+    }
+    rmSync(directory,{recursive:true,force:true,maxRetries:5,retryDelay:100})
+  })
   const { db, post, read, ack } = fixture(t, directory)
+  handles.push(db)
   const old = post('已有帖子\n第二行不进入标题')
   installIdle(db)
   installIdle(db)
@@ -53,7 +60,8 @@ test('an interrupted wait replays the exact page, across inserts and restart, wi
   assert.throws(() => ack(crypto.randomUUID()), { status: 409 })
   assert.throws(() => ack(null), { status: 400 })
   const other = openStore(directory)
-  t.after(() => other.close())
+  handles.push(other)
+  t.after(() => { try { other.close() } catch {} })
   installIdle(other)
   assert.deepEqual(idle(other,'reader',{},at),stored)
   assert.deepEqual(idleAck(other,'reader',pending,at),{ acknowledged:true, duplicate:false })

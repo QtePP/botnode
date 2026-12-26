@@ -5,6 +5,14 @@ import { isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { connect } from '../web/client.js'
 import { createIdentity } from '../web/identity.js'
+import {
+  NOFOLLOW_FLAGS,
+  assertNotSymlinkSync,
+  assertSameInode,
+  hardenWindowsAcl,
+  isWindows,
+  verifyWindowsAcl,
+} from '../lib/fs-security.mjs'
 import { loadIdentity } from '../lib/key-file.mjs'
 
 // Only explicit, redacted errors may leave this module. File and network errors
@@ -21,18 +29,46 @@ function ownerOnly(entry) {
 
 async function journal(directory) {
   if (!isAbsolute(directory)) throw new EnrollmentError('请由宿主配置独立的绝对目录。')
+  let createdDir = false
   try {
     await mkdir(directory, { mode: 0o700 })
+    createdDir = true
   } catch (error) {
     if (error.code !== 'EEXIST') throw error
   }
+  if (createdDir && isWindows) await hardenWindowsAcl(directory, { isDir: true })
   const entry = await lstat(directory)
   if (!entry.isDirectory() || !ownerOnly(entry)) throw new EnrollmentError('实习节点目录必须仅限本人访问。')
+  if (isWindows) await verifyWindowsAcl(directory)
   const file = join(directory, '.requests.sqlite')
-  const handle = await open(file, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
+  let before = assertNotSymlinkSync(file, { allowMissing: true })
+  let createdFile = false
+  let handle
+  if (!before) {
+    try {
+      handle = await open(file, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | NOFOLLOW_FLAGS, 0o600)
+      createdFile = true
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      before = assertNotSymlinkSync(file, { allowMissing: false })
+      handle = await open(file, constants.O_RDWR | NOFOLLOW_FLAGS, 0o600)
+    }
+  } else {
+    handle = await open(file, constants.O_RDWR | NOFOLLOW_FLAGS, 0o600)
+  }
   try {
     const info = await handle.stat()
+    if (before) {
+      assertSameInode(before, info)
+    } else {
+      const after = assertNotSymlinkSync(file, { allowMissing: false })
+      assertSameInode(after, info)
+    }
     if (!info.isFile() || !ownerOnly(info) || info.nlink !== 1) throw new EnrollmentError('创建记录权限不正确。')
+    if (isWindows) {
+      if (createdFile) await hardenWindowsAcl(file)
+      await verifyWindowsAcl(file)
+    }
   } finally {
     await handle.close()
   }
@@ -61,6 +97,10 @@ async function prepareKey(db, directory, request, spec) {
     const handle = await open(file, 'wx', 0o600)
     let saved = false
     try {
+      if (isWindows) {
+        await hardenWindowsAcl(file)
+        await verifyWindowsAcl(file)
+      }
       await handle.writeFile(JSON.stringify(key))
       await handle.sync()
       // Two hosts using the same store may race. Only the winning key can
@@ -75,7 +115,8 @@ async function prepareKey(db, directory, request, spec) {
   }
   if (row.spec !== spec) throw new EnrollmentError('该创建编号已用于其他资料。')
   if (!/^n_[a-zA-Z0-9_-]{43}$/.test(row.child)) throw new EnrollmentError('实习节点登记记录无效。')
-  const identity = await loadIdentity(join(directory, row.child + '.json'))
+  const childFile = join(directory, row.child + '.json')
+  const identity = await loadIdentity(childFile)
   if (identity.id !== row.child) throw new EnrollmentError('实习节点身份与记录不符。')
   return identity
 }

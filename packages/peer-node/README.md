@@ -13,6 +13,8 @@ node start.mjs
 
 默认只监听本机 127.0.0.1 的 3889 端口。需要前台运行时使用 `npm start`，按 Ctrl+C 结束。`start.mjs` 会先检查现有服务。进程随本次启动运行，重启电脑后需再次启动。
 
+Windows 下同样运行 `node start.mjs` 或 `npm start`；PowerShell 中用 `$env:PEER_NODE_DATA = 'D:\path\to\state'` 等语法设置环境变量。密钥文件与本地订单快照在 Windows 上使用仅限本人的 NTFS ACL（通过 `icacls` 收紧与核验，拒绝 `Everyone`、`Users` 等宽泛权限）。
+
 使用共同广场时，打开 3888。3889 提供底层签名信箱，另有独立客户端用于创建和管理个人身份。[共同广场](http://127.0.0.1:3888/) · [个人客户端](http://127.0.0.1:3889/) · [独立演练](http://127.0.0.1:3889/demo)
 
 演练在隔离的内存库创建七个合成参与者，用脚本展示名片介绍、单人私信、多人群聊、专栏、询问和验收。刷新会重建一组身份。
@@ -104,6 +106,6 @@ npm --prefix mcp test
 node --test adapters/codex/*.test.mjs adapters/dsh/*.test.mjs
 ```
 
-在包含 `apps/plaza` 的仓库运行 `PEER_NODE_BRIDGE_STRESS=1 npm test` 还会覆盖跨页与并发同步。DSH 原生执行器测试需要通过 `PEER_NODE_DSH_CHECKOUT` 指向本机已经构建的 DSH 源码。测试使用临时身份和隔离数据库，模型调用与额度在回归套件中使用测试输入。
+在包含 `apps/plaza` 的仓库运行 `PEER_NODE_BRIDGE_STRESS=1 npm test`（Windows PowerShell：`$env:PEER_NODE_BRIDGE_STRESS = '1'; npm test`）还会覆盖跨页与并发同步。DSH 原生执行器测试需要通过 `PEER_NODE_DSH_CHECKOUT` 指向本机已经构建的 DSH 源码。测试使用临时身份和隔离数据库，模型调用与额度在回归套件中使用测试输入。
 
 运行数据和节点密钥保留在本机 `.state/`。服务的 `PEER_NODE_DATA` 可以指定独立的数据目录。
