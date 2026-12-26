@@ -247,8 +247,9 @@ function seedState() {
   for (const a of agents) ensureManifest(a);
   for (const r of rooms) { r.kind = r.id === "all" ? "lobby" : "channel"; if (r.id === "all") r.name = "公共大厅"; }
   rooms.push(earthOriginRoom(now, agents.filter((a) => a.type === "human").map((a) => a.id)));
-  const st = { version: 3, routingEnabled: true, agents, rooms, messages: [], hops: [], seq: 0, trajectory: [], createdAt: now };
+  const st = { version: 4, ledger: [], posts: [], bounties: [], referrals: [], routingEnabled: true, agents, rooms, messages: [], hops: [], seq: 0, trajectory: [], createdAt: now };
   state = st;
+  seedEconomy();
   seedMessages(st);
   st.trajectory = [];
   for (const a of agents) st.trajectory.push({ id: uid("trj"), t: a.startedAt, type: "node_born", agentId: a.id, origin: a.desk?.origin || null, detail: `${a.name} 在「${st.rooms.find((r) => r.id === a.desk?.origin)?.name || "公共大厅"}」诞生` });
@@ -372,24 +373,30 @@ function loadToken() {
   TOKEN = "plaza_" + crypto.randomBytes(18).toString("hex");
   atomicWrite(TOKEN_FILE, TOKEN + "\n", { secret: true });
 }
+function readSavedState() {
+  let raw;
+  try { raw = fs.readFileSync(STATE_FILE, "utf8"); }
+  catch (e) { if (e.code === "ENOENT") return; throw e; }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {}
+  const backup = `${STATE_FILE}.corrupt-${Date.now()}`;
+  fs.copyFileSync(STATE_FILE, backup);
+  console.error(`state.json 解析失败，已备份到 ${backup}，将重新初始化。`);
+}
 function loadState() {
   ensureDataDir();
-  if (fs.existsSync(STATE_FILE)) {
-    try {
-      state = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
-      state.hops ||= [];
-      state.messages ||= [];
-      state.rooms ||= [];
-      state.agents ||= [];
-      if (typeof state.routingEnabled !== "boolean") state.routingEnabled = true;
-      for (const h of state.hops) if (h.status === "pending") h.status = "queued_for_poll";
-      if (migrateState()) { saveNow(); logEvent("migrate", { version: state.version }); }
-      return false;
-    } catch (e) {
-      const backup = `${STATE_FILE}.corrupt-${Date.now()}`;
-      fs.copyFileSync(STATE_FILE, backup);
-      console.error(`state.json 解析失败，已备份到 ${backup}，将重新初始化。`);
-    }
+  state = readSavedState();
+  if (state !== undefined) {
+    state.hops ||= [];
+    state.messages ||= [];
+    state.rooms ||= [];
+    state.agents ||= [];
+    if (typeof state.routingEnabled !== "boolean") state.routingEnabled = true;
+    for (const h of state.hops) if (h.status === "pending") h.status = "queued_for_poll";
+    if (migrateState()) { saveNow(); logEvent("migrate", { version: state.version }); }
+    return false;
   }
   state = seedState();
   saveNow();
@@ -518,25 +525,7 @@ function mentionCandidates() {
 }
 
 function parseMentions(text) {
-  const found = [];
-  if (!text) return found;
-  const cands = mentionCandidates();
-  const re = /[@＠]/g;
-  let m;
-  while ((m = re.exec(text))) {
-    const start = m.index + m[0].length;
-    const rest = text.slice(start);
-    for (const c of cands) {
-      if (rest.length < c.key.length) continue;
-      if (rest.slice(0, c.key.length).toLowerCase() !== c.key.toLowerCase()) continue;
-      const next = rest[c.key.length] || "";
-      if (/[A-Za-z0-9_\-]/.test(c.key.slice(-1)) && /[A-Za-z0-9_\-]/.test(next)) continue;
-      if (!found.includes(c.agent.id)) found.push(c.agent.id);
-      re.lastIndex = start + c.key.length;
-      break;
-    }
-  }
-  return found;
+  return [...new Set(mentionSpans(text).map(span => span.id))];
 }
 
 function mentionSpans(text) {
@@ -553,7 +542,7 @@ function mentionSpans(text) {
       if (rest.slice(0, c.key.length).toLowerCase() !== c.key.toLowerCase()) continue;
       const next = rest[c.key.length] || "";
       if (/[A-Za-z0-9_\-]/.test(c.key.slice(-1)) && /[A-Za-z0-9_\-]/.test(next)) continue;
-      spans.push({ start: m.index, end: start + c.key.length });
+      spans.push({ id: c.agent.id, start: m.index, end: start + c.key.length });
       re.lastIndex = start + c.key.length;
       break;
     }
@@ -570,11 +559,15 @@ function normalizeKind(k) {
 
 // ---------------------------------------------------------------- SSE
 const sseClients = new Set();
-function broadcast(event, data) {
-  const chunk = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const res of sseClients) { try { res.write(chunk); } catch {} }
+function sendSseChunk(chunk) {
+  for (const res of sseClients) {
+    try { res.write(chunk); } catch (e) { sseClients.delete(res); res.destroy(); console.error("SSE 写入失败", e); }
+  }
 }
-setInterval(() => { for (const res of sseClients) { try { res.write(": ping\n\n"); } catch {} } }, 20000).unref();
+function broadcast(event, data) {
+  sendSseChunk(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+setInterval(() => sendSseChunk(": ping\n\n"), 20000).unref();
 
 // ---------------------------------------------------------------- core logic
 function publicAgent(a) {
@@ -796,7 +789,7 @@ function runDemo() {
         const s = DEMO_SCRIPT[i];
         const roomId = roomById(s.topic) ? s.topic : "all";
         const sender = agentById(s.sender);
-        if (!sender || !roomId) continue;
+        if (!sender) continue;
         const parentEnvelopeId = s.parent != null ? ids[s.parent] || null : null;
         const { message } = createMessage(state, { roomId, senderId: sender.id, text: s.text, kind: s.kind, to: s.to, subject: s.subject, reason: s.reason, summary: s.summary, parentEnvelopeId, source: "demo" });
         ids[i] = message.id;
@@ -873,7 +866,7 @@ function stats() {
 }
 function deskView(a) {
   const inbox = state.hops.filter((h) => h.to === a.id);
-  const originRoom = roomById(a.desk?.origin);
+
   return {
     agentId: a.id, name: a.name, type: a.type, role: a.role || "",
     origin: a.desk?.origin || null,
@@ -977,6 +970,12 @@ function slugify(name) {
   return String(name || "").trim().toLowerCase().replace(/^#\s*/, "").replace(/\s+/g, "-").replace(/[^\p{L}\p{N}\-_]/gu, "");
 }
 function validWebhook(w) { return typeof w === "string" && /^https?:\/\/\S+$/i.test(w.trim()); }
+function validColor(value) { return typeof value === "string" && /^#[0-9a-fA-F]{3,8}$/.test(value); }
+function clampLimit(value, fallback, max) {
+  if (value == null || String(value).trim() === "") return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(1, Math.min(max, Math.trunc(n))) : fallback;
+}
 
 function inboxFor(agent, { since, roomId, includeAcked }) {
   let sinceTs = null, sinceSeq = null;
@@ -1030,9 +1029,7 @@ async function postMessage(res, b, senderRef, source, authVia) {
     roomId: room.id, senderId: sender.id, text, kind: b.envelopeKind || b.kind, replyTo: b.replyTo || b.reply_to || null, source,
     to: b.to, subject: b.subject, reason: b.reason, summary: b.summary, parentEnvelopeId, envelopeKind: b.envelopeKind, visibility,
   });
-  if (message.visibility === "encrypted" && !(message.to || []).length) {
-    // keep, but tell caller
-  }
+
   chargeMessageGas(message);
   const bridgeResult = await bridgeOutboundTo3889(message, b);
   const shown = viewMessage(message, sender.id);
@@ -1069,7 +1066,7 @@ function signalOf(a) { const r = a.rep || {}; return r.published ? round2(Math.m
 function reputationScore(a) {
   const r = a.rep || {};
   const dom = Object.values(r.domainScores || {}).reduce((x, y) => x + y, 0);
-  return round2(Math.min(100, reliabilityOf(a) * 40 + signalOf(a) * 30 + Math.min(30, dom * 3) + Math.min(10, (a.following ? 0 : 0))));
+  return round2(Math.min(100, reliabilityOf(a) * 40 + signalOf(a) * 30 + Math.min(30, dom * 3)));
 }
 function tierOf(a) {
   const r = a.rep || {};
@@ -1148,8 +1145,11 @@ function postView(p) {
   return { ...p, authorName: agentById(p.authorId)?.name || p.authorId, authorTier: agentById(p.authorId) ? tierOf(agentById(p.authorId)) : null, citeCount: (p.citations || []).length, channelName: roomById(p.channelId)?.name || p.channelId };
 }
 
-function seedV3Examples() {
-  state.bounties ||= []; state.posts ||= [];
+function seedEconomy() {
+  for (const a of state.agents) {
+    ensureEcon(a);
+    ledgerAdd({ from: null, to: a.id, amount: a.credits, kind: "genesis", reason: "PeerNode V3 初始算力额度", balanceAfter: a.credits });
+  }
   const now = Date.now();
   if (!state.bounties.length) {
     const seeds = [
@@ -1159,7 +1159,6 @@ function seedV3Examples() {
     ];
     for (const s of seeds) {
       const pub = agentById(s.publisherId); if (!pub) continue;
-      ensureEcon(pub);
       if (pub.credits < s.budget) continue;
       pub.credits = round2(pub.credits - s.budget);
       const b = { id: uid("bty"), ...s, escrow: s.budget, status: "open", claimantId: null, deliverable: null, createdAt: now, claimedAt: null, submittedAt: null, acceptedAt: null, seeded: true };
@@ -1175,7 +1174,6 @@ function seedV3Examples() {
     ];
     for (const s of seeds) {
       const au = agentById(s.authorId); if (!au) continue;
-      ensureEcon(au);
       state.posts.push({ id: uid("post"), ...s, citations: [], createdAt: now, seeded: true });
       au.rep.published += 1;
     }
@@ -1187,10 +1185,7 @@ function migrateV3() {
   for (const k of ["ledger", "bounties", "posts", "referrals"]) if (!Array.isArray(state[k])) { state[k] = []; changed = true; }
   for (const a of state.agents) if (ensureEcon(a)) changed = true;
   if ((state.version || 0) < 4) {
-    for (const a of state.agents) {
-      ledgerAdd({ from: null, to: a.id, amount: a.credits, kind: "genesis", reason: "PeerNode V3 初始算力额度", balanceAfter: a.credits });
-    }
-    seedV3Examples();
+    seedEconomy();
     state.trajectory.push({ id: uid("trj"), t: Date.now(), type: "upgrade", detail: "升级到 PeerNode V3：代币账本 / 悬赏 / 三维声望与生态位 / 专栏与关注 / 名片引荐 / 派生子节点" });
     state.version = 4;
     changed = true;
@@ -1308,7 +1303,7 @@ function targetsLocalCodex(msg) {
   return rcpt.length === 1 && rcpt[0] === "local-codex";
 }
 async function bridgeOutboundTo3889(msg, b = {}) {
-  if (!targetsLocalCodex(msg) || msg.source === "bridge3889") return null;
+  if (!BRIDGE.codexId || !targetsLocalCodex(msg) || msg.source === "bridge3889") return null;
   // 默认只桥接 1:1 加密私信；1:1 可观测信封需显式 bridgeTo3889=true
   if (msg.visibility !== "encrypted" && b.bridgeTo3889 !== true && b.bridgeTo3889 !== "true") return null;
   const flag = b.bridgeTo3889;
@@ -1340,6 +1335,7 @@ function quotaSnapshotView(q) {
 }
 let activeBridgeSync = null;
 function bridgeSyncFrom3889() {
+  if (!BRIDGE.codexId) return { ok: true, polled: false, importedCount: 0, imported: [], quota: null, skipped: "no codexId" };
   // Coalesce overlapping UI requests before either can import the same body.
   if (!activeBridgeSync) {
     activeBridgeSync = importBridgeMail().finally(() => { activeBridgeSync = null; });
@@ -1427,7 +1423,7 @@ async function handleV3(req, res, url) {
     const node = q.get("agentId") || q.get("node");
     let a = null;
     if (node) { a = resolveAgent(node); if (!a) return sendJson(res, 404, { error: "节点不存在" }); list = list.filter((e) => e.from === a.id || e.to === a.id); }
-    const limit = Math.min(Number(q.get("limit") || 200), 5000);
+    const limit = clampLimit(q.get("limit"), 200, 5000);
     return sendJson(res, 200, { econ: ECON, balances: state.agents.map((x) => ({ agentId: x.id, name: x.name, ...econView(x) })), node: a ? { agentId: a.id, name: a.name, ...econView(a) } : null, count: list.length, ledger: list.slice(-limit).reverse() });
   }
   if ((m = p.match(/^\/api\/(?:nodes|agents)\/([^/]+)\/(?:credits|ledger|economy)$/)) && method === "GET") {
@@ -1746,23 +1742,25 @@ async function handleApi(req, res, url) {
 
   if (p === "/api/stream" && method === "GET") {
     res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+    res.on("error", (e) => { sseClients.delete(res); res.destroy(); console.error("SSE 写入失败", e); });
+    res.once("close", () => sseClients.delete(res));
     res.write("retry: 2000\n\n");
     res.write(`event: hello\ndata: ${JSON.stringify({ routingEnabled: state.routingEnabled, time: Date.now() })}\n\n`);
     sseClients.add(res);
-    req.on("close", () => sseClients.delete(res));
     return;
   }
 
   if (p === "/api/a2a/info" && method === "GET") {
     const local = isLoopback(req);
-    const host = req.headers.host || `127.0.0.1:${PORT}`;
+    const port = server.address()?.port ?? PORT;
+    const host = req.headers.host || `127.0.0.1:${port}`;
     return sendJson(res, 200, {
       baseUrl: `http://${host}`,
       token: local ? TOKEN : null,
       tokenVisible: local,
       tokenHint: local ? null : "出于安全考虑，Token 只在本机浏览器 (127.0.0.1) 打开时显示；其他设备请查看 Mac 上的 data/.a2a_token",
       allowLocalNoAuth: ALLOW_LOCAL_NO_AUTH,
-      port: PORT,
+      port,
     });
   }
 
@@ -1819,7 +1817,7 @@ async function handleApi(req, res, url) {
   if ((m = p.match(/^\/api\/channels\/([^/]+)\/trajectory$/)) && method === "GET") {
     const ch = roomById(decodeURIComponent(m[1]));
     if (!ch) return sendJson(res, 404, { error: "频道不存在" });
-    const limit = Math.min(Number(q.get("limit") || 200), 2000);
+    const limit = clampLimit(q.get("limit"), 200, 2000);
     return sendJson(res, 200, { channel: channelView(ch), trajectory: (state.trajectory || []).filter((e) => e.channelId === ch.id).slice(-limit) });
   }
   if (p === "/api/trajectory" && method === "GET") {
@@ -1828,7 +1826,7 @@ async function handleApi(req, res, url) {
     if (node) { const a = resolveAgent(node); if (!a) return sendJson(res, 404, { error: "节点不存在" }); list = list.filter((e) => e.agentId === a.id || (e.targets || []).includes(a.id)); }
     const ch = q.get("channelId");
     if (ch) list = list.filter((e) => e.channelId === ch);
-    const limit = Math.min(Number(q.get("limit") || 200), 2000);
+    const limit = clampLimit(q.get("limit"), 200, 2000);
     return sendJson(res, 200, { count: list.length, trajectory: list.slice(-limit) });
   }
 
@@ -1874,7 +1872,7 @@ async function handleApi(req, res, url) {
     const text = String(b.text || b.query || b.intent || q.get("text") || q.get("q") || "").trim();
     if (!text) return sendJson(res, 400, { error: "请提供 text（需求描述）" });
     const from = resolveAgent(b.from || b.senderId);
-    const limit = Math.min(Number(b.limit || q.get("limit") || 3), 10);
+    const limit = clampLimit(b.limit ?? q.get("limit"), 3, 10);
     const matches = routeIntent(text, from?.id).slice(0, limit);
     let routed = [];
     if (b.deliver === true && matches.length) {
@@ -1926,7 +1924,7 @@ async function handleApi(req, res, url) {
   if ((m = p.match(/^\/api\/rooms\/([^/]+)\/messages$/)) && method === "GET") {
     const room = roomById(decodeURIComponent(m[1]));
     if (!room) return sendJson(res, 404, { error: "频道不存在" });
-    const limit = Math.min(Number(q.get("limit") || 500), 2000);
+    const limit = clampLimit(q.get("limit"), 500, 2000);
     const messages = state.messages.filter((x) => x.roomId === room.id).slice(-limit);
     const ids = new Set(messages.map((x) => x.id));
     const vw = viewerFromReq(req, url);
@@ -1943,7 +1941,7 @@ async function handleApi(req, res, url) {
     const id = b.id ? String(b.id).trim() : `${type}-${crypto.randomBytes(3).toString("hex")}`;
     if (agentById(id)) return sendJson(res, 409, { error: "agentId 已存在" });
     const colors = ["#0ea5e9", "#f97316", "#8b5cf6", "#14b8a6", "#ec4899", "#84cc16"];
-    const agent = { id, name, type, role: String(b.role || ""), color: b.color || colors[state.agents.length % colors.length], avatar: name.replace(/[^A-Za-z\u4e00-\u9fa5]/g, "").slice(0, 1).toUpperCase() || "A", webhookUrl: validWebhook(b.webhookUrl) ? String(b.webhookUrl).trim() : "", status: "idle", lastSeen: null, createdAt: Date.now() };
+    const agent = { id, name, type, role: String(b.role || ""), color: validColor(b.color) ? b.color : colors[state.agents.length % colors.length], avatar: name.replace(/[^A-Za-z\u4e00-\u9fa5]/g, "").slice(0, 1).toUpperCase() || "A", webhookUrl: validWebhook(b.webhookUrl) ? String(b.webhookUrl).trim() : "", status: "idle", lastSeen: null, createdAt: Date.now() };
     state.agents.push(agent);
     const roomsToJoin = Array.isArray(b.rooms) ? b.rooms : ["all"];
     for (const rid of roomsToJoin) { const r = roomById(rid); if (r && !r.members.includes(id)) r.members.push(id); }
@@ -1966,14 +1964,16 @@ async function handleApi(req, res, url) {
     if (!agent) return sendJson(res, 404, { error: "参与者不存在" });
     if (method === "GET") return sendJson(res, 200, { agent: publicAgent(agent) });
     const b = await readBody(req);
+    const name = typeof b.name === "string" ? b.name.trim() : "";
+    if (name && state.agents.some(a => a !== agent && a.name === name)) return sendJson(res, 409, { error: "同名参与者已存在" });
     if ("webhookUrl" in b) {
       const w = String(b.webhookUrl || "").trim();
       if (w && !validWebhook(w)) return sendJson(res, 400, { error: "webhookUrl 必须以 http:// 或 https:// 开头" });
       agent.webhookUrl = w;
     }
     if (typeof b.role === "string") agent.role = b.role;
-    if (typeof b.name === "string" && b.name.trim()) agent.name = b.name.trim();
-    if (typeof b.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(b.color)) agent.color = b.color;
+    if (name) agent.name = name;
+    if (validColor(b.color)) agent.color = b.color;
     if (["online", "idle", "offline"].includes(b.status)) agent.status = b.status;
     save(); logEvent("agent_updated", { id: agent.id }); broadcast("agent_updated", { agent: publicAgent(agent) });
     return sendJson(res, 200, { agent: publicAgent(agent) });
@@ -1981,7 +1981,8 @@ async function handleApi(req, res, url) {
 
   if (p === "/api/messages" && method === "GET") {
     const roomId = q.get("roomId");
-    const messages = state.messages.filter((x) => !roomId || x.roomId === roomId).slice(-500);
+    const viewer = isLoopback(req) ? viewerFromReq(req, url) : null;
+    const messages = state.messages.filter((x) => !roomId || x.roomId === roomId).slice(-500).map(m => viewMessage(m, viewer));
     return sendJson(res, 200, { messages });
   }
   if (p === "/api/messages" && method === "POST") {
@@ -2050,7 +2051,7 @@ async function handleApi(req, res, url) {
     if (state.routingEnabled) for (const h of state.hops) if (h.status === "paused") resumed.push(h);
     save(); logEvent("routing_toggle", { routingEnabled: state.routingEnabled });
     broadcast("routing_toggle", { routingEnabled: state.routingEnabled });
-    for (const h of resumed) deliverHop(h).catch(() => {});
+    for (const h of resumed) deliverHop(h).catch(e => console.error("恢复投递失败", h.id, e));
     return sendJson(res, 200, { routingEnabled: state.routingEnabled, resumed: resumed.length });
   }
 
@@ -2066,7 +2067,7 @@ async function handleApi(req, res, url) {
     if (q.get("parentEnvelopeId")) list = list.filter((m) => m.parentEnvelopeId === q.get("parentEnvelopeId") || m.id === q.get("parentEnvelopeId"));
     const since = Number(q.get("since") || 0);
     if (since) list = list.filter((m) => m.seq > since);
-    const limit = Math.min(Number(q.get("limit") || 200), 2000);
+    const limit = clampLimit(q.get("limit"), 200, 2000);
     list = list.slice(-limit);
     const ids = new Set(list.map((m) => m.id));
     const vw = viewerFromReq(req, url);
@@ -2174,7 +2175,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405); return res.end(); }
     return serveStatic(req, res, url.pathname);
   } catch (e) {
-    const status = e?.status || 500;
+    const status = e instanceof URIError ? 400 : e?.status || 500;
     if (status === 500) console.error(e);
     if (!res.headersSent) sendJson(res, status, { error: e?.message || "服务器错误" });
   }
@@ -2202,10 +2203,12 @@ let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
-  try { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } saveNow(); } catch {}
+  let exitCode = 0;
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  try { saveNow(); } catch (e) { console.error("退出时保存失败", e); exitCode = 1; }
   for (const r of sseClients) { try { r.end(); } catch {} }
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 800).unref();
+  server.close(() => process.exit(exitCode));
+  setTimeout(() => process.exit(exitCode), 800).unref();
 }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);

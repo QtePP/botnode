@@ -37,7 +37,6 @@ async function checkedIdentity(value) {
   // Rebuild every nested object before serialization. The backup carries only
   // the sign/decrypt identity, independent of the app and any server profile.
   exact(value, ['id', 'signKey', 'boxKey', 'signPrivate', 'boxPrivate'])
-  if (typeof value.id !== 'string' || value.id.length !== 45) throw new Error('节点地址无效')
   const signFields = ['kty', 'crv', 'x', 'y']
   const boxFields = ['kty', 'n', 'e']
   const identity = {

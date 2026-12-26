@@ -5,6 +5,8 @@ import { directLetter, parseOrder } from './order-wire.mjs'
 import { orderLedger } from './order-ledger.mjs'
 import { orderPrefix } from '../web/protocol.js'
 
+const permanentStatus = (status) => [400, 403, 404, 409].includes(status)
+
 function checkpoint({ summary = '', next = '' } = {}) {
   return { summary: field(summary, '摘要', 1200), next: field(next, '下一步', 400) }
 }
@@ -50,15 +52,31 @@ export function openOrderDesk({
     check(entry, '缺少原信引用', 409)
     return parseOrder(await unseal(JSON.parse(entry.sealed), identity))
   }
-  async function ack(message) {
-    ledger.permission(ledger.fetch(ledger.mail(message).key))
-    await client.call({ op: 'ack', id: message })
+  async function ack(message, issues) {
+    try {
+      await client.call({ op: 'ack', id: message })
+    } catch (error) {
+      if (!issues || !permanentStatus(error.status)) throw error
+      issues.push({ messageId: message, status: error.status })
+      return false
+    }
     ledger.acked(message)
+    return true
   }
   async function intake(id) {
     const { message } = await client.call({ op: 'message', id })
     if (!directLetter(message, expert, peers) || !allowed(message.from)) return { status: 'ignored' }
-    const request = parseOrder(await client.read(message))
+    let text
+    try {
+      text = await client.read(message)
+    } catch (error) {
+      // Only a letter-specific failure is permanent; network or host errors still propagate.
+      if (['ERR_JWE_DECRYPTION_FAILED', 'ERR_JWE_INVALID'].includes(error.code) ||
+          ['当前节点不在密信名单内', '密信格式或授权名单错误', '密信收件人或密钥格式错误'].includes(error.message))
+        check(false, '无法读取此工单密信', 400)
+      throw error
+    }
+    const request = parseOrder(text)
     if (request.status) return request
     // This sender can reuse their reference across distinct experts. An
     // accidental re-submission with different specifications must be explicit.
@@ -70,15 +88,15 @@ export function openOrderDesk({
     }
     const result = ledger.intake(message, request, duplicateOf)
     // Durable commit precedes acknowledgement. Recover a lost ACK without a new job.
+    // intake rechecked permission in the transaction; no await before this ACK.
     if (!ledger.mail(id).acked) await ack(id)
     return { ...result, status: result.order.state }
   }
-  async function recoverAcks() {
+  async function recoverAcks(issues = []) {
     let count = 0
     for (const entry of ledger.unacked()) {
-      if (!allowed(ledger.fetch(ledger.mail(entry.message).key).customer)) continue
-      await ack(entry.message)
-      count++
+      if (!allowed(ledger.fetch(entry.key).customer)) continue
+      if (await ack(entry.message, issues)) count++
     }
     return count
   }
@@ -91,9 +109,9 @@ export function openOrderDesk({
       '请指定有效的起始编号和页数'
     )
     check(client.info.orderProtocol === 1, '中继尚未支持独立工单', 409)
-    const recovered = await recoverAcks()
     const accepted = [],
       issues = []
+    const recovered = await recoverAcks(issues)
     let more = false
     for (let page = 0; page < pages; page++) {
       const batch = await client.call({ op: 'inbox', after, limit: 100 })
@@ -105,7 +123,7 @@ export function openOrderDesk({
           if (result.order) accepted.push(result.order)
           else issues.push({ messageId: message.id, status: result.status })
         } catch (error) {
-          if (![400, 403, 404, 409].includes(error.status)) throw error
+          if (!permanentStatus(error.status)) throw error
           issues.push({ messageId: message.id, status: error.status })
         }
       }
@@ -209,7 +227,6 @@ export function openOrderDesk({
     const intent = ledger.beginEffect(claim, step)
     if (intent.duplicate) return intent
     try {
-      ledger.running(claim)
       const value = await perform(intent.id)
       ledger.finishEffect(claim, intent.id, true)
       return { ...intent, value }
@@ -218,8 +235,8 @@ export function openOrderDesk({
       // prove whether the effect happened. Expiry handles a dead process.
       try {
         ledger.finishEffect(claim, intent.id, false)
-      } catch {
-        /* fenced */
+      } catch (finishError) {
+        if (finishError.status !== 409) throw finishError
       }
       throw error
     }
@@ -230,14 +247,10 @@ export function openOrderDesk({
     return ledger.resolve(command, id, attempt, state)
   }
   function snapshot() {
-    const orders = ledger.list()
-    const resources = ledger.resources()
     return {
       schema: 'peernode.orders/1',
-      generatedAt: clock(),
       expert: field(name, '显示名', 60, true),
-      orders,
-      resources,
+      ...ledger.snapshot(),
     }
   }
 
@@ -253,6 +266,7 @@ export function openOrderDesk({
     if (!claim) return { status: ledger.denial() ? 'limited' : 'idle', reason: ledger.denial() }
     const abort = new AbortController()
     const active = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal
+    let renewalFailure
     const timer = setInterval(
       () => {
         if (active.aborted) {
@@ -261,7 +275,8 @@ export function openOrderDesk({
         }
         try {
           ledger.renew(claim)
-        } catch {
+        } catch (error) {
+          if (error.status !== 409) renewalFailure = error
           abort.abort()
         }
       },
@@ -277,16 +292,16 @@ export function openOrderDesk({
       }
       assertCurrent()
       const result = await runtime.run({ ...payload, signal: active, assertCurrent })
-      assertCurrent()
+      active.throwIfAborted()
       const order = await submit(claim, result)
       return { status: order.state, order, model: result.model ?? null, usage: result.usage ?? null }
     } catch (error) {
       try {
         ledger.finish(claim, 'release')
-      } catch {
-        /* expired or revised */
+      } catch (releaseError) {
+        if (releaseError.status !== 409) throw releaseError
       }
-      throw error
+      throw renewalFailure ?? error
     } finally {
       clearInterval(timer)
     }
@@ -307,16 +322,14 @@ export function openOrderDesk({
       '请指定独立的工蜂'
     )
     check(Array.isArray(runtime?.needs) && runtime.needs.length > 0, '需要明确可核验的运行时资源')
-    const available = ledger.resources()
+    const { orders, resources: available } = ledger.snapshot()
     const width = Math.min(
       keys.length,
       workers.length,
       ...runtime.needs.map((n) => available[n]?.available ?? 0)
     )
     const queued = new Set(
-      ledger
-        .list()
-        .filter((o) => o.state === 'queued')
+      orders.filter((o) => o.state === 'queued')
         .map((o) => o.key)
     )
     check(
@@ -338,6 +351,7 @@ export function openOrderDesk({
             status: result.status,
             model: result.model ?? null,
             usage: result.usage ?? null,
+            ...(result.status === 'limited' && { reason: result.reason }),
           }
           if (result.status === 'limited') stop = true
         } catch {
@@ -348,7 +362,8 @@ export function openOrderDesk({
         }
       }
     }
-    await Promise.all(workers.slice(0, width).map(run))
+    // Even at width zero, ask claim once: the transaction records the actual refusal.
+    await Promise.all(workers.slice(0, Math.max(1, width)).map(run))
     return results
   }
 

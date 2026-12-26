@@ -1,11 +1,12 @@
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { peerEnv } from '../../lib/env.mjs'
 import { rmWithRetry } from '../../lib/fs-security.mjs'
 import { WIN_ENV_KEYS, killProcessTree, spawnCommand } from '../../lib/win-exec.mjs'
 
 function defaultExecutable() {
-  return process.env.PEER_NODE_CODEX_BINARY?.trim()
+  return peerEnv('PEER_NODE_CODEX_BINARY')?.trim()
     || (process.platform === 'darwin'
       ? '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
       : 'codex')
@@ -21,7 +22,13 @@ const schema = {
   required: ['reply', 'summary', 'next'],
   additionalProperties: false,
 }
-const modelName = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/
+export const modelName = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/
+
+export function usageFields(usage) {
+  const fields = ['input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens']
+  const entries = fields.filter(key => Number.isSafeInteger(usage?.[key]) && usage[key] >= 0)
+  return entries.length ? Object.fromEntries(entries.map(key => [key, usage[key]])) : undefined
+}
 
 function field(value, limit, optional = false) {
   if (typeof value !== 'string' || value.length > limit || (!optional && !value.trim())) {
@@ -88,13 +95,7 @@ function readEvents() {
       return
     } else if (event.type === 'turn.completed' && phase === 'running') {
       phase = 'done'
-      if (event.usage != null) {
-        usage = {}
-        for (const name of ['input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens']) {
-          const count = event.usage[name]
-          if (Number.isSafeInteger(count) && count >= 0) usage[name] = count
-        }
-      }
+      usage = usageFields(event.usage)
     } else throw new Error('Codex 事件顺序异常')
     // A requested model slug and a provider-confirmed model are distinct facts.
     if (typeof event.model === 'string' && modelName.test(event.model)) model = event.model
@@ -106,7 +107,7 @@ function readEvents() {
     if (data == null || Object.keys(data).length !== 3) throw new Error('Codex 压缩结果字段不符合约定')
     return {
       reply: field(data.reply, 1600), summary: field(data.summary, 1200), next: field(data.next, 400, true),
-      model, sessionId, ...(usage && Object.keys(usage).length ? { usage } : {}),
+      model, sessionId, ...(usage ? { usage } : {}),
     }
   }
   return { consume, result }
@@ -118,7 +119,12 @@ function execute(args, cwd, input, signal, timeoutMs) {
     : ['HOME', 'PATH', 'TMPDIR', 'CODEX_HOME']
   const env = Object.fromEntries(keys.filter(key => process.env[key]).map(key => [key, process.env[key]]))
   return new Promise((resolve, reject) => {
-    const child = spawnCommand(defaultExecutable(), args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+    let child
+    try {
+      child = spawnCommand(defaultExecutable(), args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+    } catch {
+      return reject(new Error('无法启动本机 Codex'))
+    }
     const events = readEvents()
     let pending = ''
     let total = 0

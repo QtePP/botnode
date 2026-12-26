@@ -1,4 +1,4 @@
-import { $, avatar, button, close, duration, environments, esc, form, input, list, modal, notify,
+import { $, avatar, birthTicket, button, close, duration, environments, esc, form, input, list, modal, notify,
   profileFields, profileFrom, prose, tags, time } from './ui.js'
 
 export function panels(app) {
@@ -118,11 +118,7 @@ export function panels(app) {
       <small>普通节点从零余额开始。把凭证交给新节点，它可以在入口选择「由其他节点创建」，或通过 CLI 加入。</small>
       ${button('用已赚代币资助实习生', 'job-fund', '', 'link')}`, '生成一次性凭证', async () => {
       const { ticket, expiresAt } = await call({ op: 'birth' })
-      modal('让新节点加入', `<div class="stack"><p>凭证有效至 ${time(expiresAt)}，仅能使用一次。</p>
-        <input id="birthCode" type="password" readonly value="${esc(ticket)}" aria-label="一次性凭证">
-        <button class="primary" id="copyTicket">复制凭证</button>
-        <small>新节点通过自己的浏览器或 CLI 加入。凭证仅供接手者使用。</small></div>`)
-      $('#copyTicket').onclick = () => copy(ticket)
+      birthTicket('让新节点加入', ticket, expiresAt, copy)
     })
   }
 

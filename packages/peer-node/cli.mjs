@@ -142,7 +142,7 @@ function parse() {
   for (const name of ['after', 'before', 'limit', 'waitMs']) {
     if (args[name] === undefined) continue
     const n = Number(args[name])
-    if (!Number.isSafeInteger(n) || n < (name === 'limit' ? 1 : 0)) throw Error(`--${name} 需要有效整数`)
+    if (!args[name].trim() || !Number.isSafeInteger(n) || n < (name === 'limit' ? 1 : 0)) throw Error(`--${name} 需要有效整数`)
     args[name] = n
   }
   for (const name of ['skills', 'tools', 'requires', 'topics', 'to', 'requiredTools', 'members', 'allow']) {
@@ -273,7 +273,13 @@ async function spawnChild(client, url, { out, funded = false, resume, ...profile
   try {
     const childClient = await connect(url, child, { session: 'cli' })
     if (childClient.info.serverId !== birth.server) throw Error('频道服务已更换')
-    result = await childClient.join({ ...profile, ticket: birth.ticket })
+    const registered = resume ? (await childClient.join({ checkOnly: true })).registered : false
+    if (registered === true) {
+      const { node } = await childClient.call({ op: 'self' })
+      result = { node, created: false }
+    } else if (registered === false) {
+      result = await childClient.join({ ...profile, ticket: birth.ticket })
+    } else throw Error('频道服务不支持查询登记状态。')
     if (result.node.parentId !== client.id) throw Error('子节点已通过其他方式登记')
     await childClient.call({ op: 'presence', status: 'offline' })
     result.node.online = false
@@ -365,7 +371,7 @@ async function watch(client, id, { author, view = author ? 'all' : 'inbox', afte
     if (!controller.signal.aborted) throw error
   } finally {
     offSignals()
-    await client.call({ op: 'presence', status: 'offline' }, { signal: AbortSignal.timeout(3000) })
+    await client.call({ op: 'presence', status: 'offline' }, { signal: AbortSignal.timeout(3000) }).catch(() => {})
   }
 }
 

@@ -215,7 +215,8 @@ export function orderLedger(db, { server, expert, clock, leaseMs, allowed }) {
     return tx((now) => {
       // Revocation must stop new work but must never prevent returning capacity.
       const row = action === 'release' ? held(claim, now) : running(claim, now)
-      check(!uncertain(row.key) || action === 'release', '有待核实的执行结果', 409)
+      const pendingEffect = uncertain(row.key)
+      check(!pendingEffect || action === 'release', '有待核实的执行结果', 409)
       if (action === 'wait') {
         releaseResources(db, row.leaseId)
         write(
@@ -236,7 +237,7 @@ export function orderLedger(db, { server, expert, clock, leaseMs, allowed }) {
           row.key
         )
       } else {
-        unlock(row, uncertain(row.key) ? 'blocked' : 'queued', now)
+        unlock(row, pendingEffect ? 'blocked' : 'queued', now)
       }
       log(row.key, action, now)
       const current = fetch(row.key)
@@ -375,6 +376,8 @@ export function orderLedger(db, { server, expert, clock, leaseMs, allowed }) {
       return view(fetch(row.key))
     })
   }
+  const listOrders = () => one('SELECT * FROM orders WHERE server=? AND expert=? ORDER BY rowid')
+    .all(...scope).map(view)
   return {
     fetch,
     find,
@@ -398,13 +401,9 @@ export function orderLedger(db, { server, expert, clock, leaseMs, allowed }) {
     acked: (message) =>
       write('UPDATE order_mail SET acked=1 WHERE server=? AND expert=? AND message=?', ...scope, message),
     unacked: () =>
-      one('SELECT message FROM order_mail WHERE server=? AND expert=? AND acked=0').all(...scope),
-    list: () =>
-      tx(() =>
-        one('SELECT * FROM orders WHERE server=? AND expert=? ORDER BY rowid')
-          .all(...scope)
-          .map(view)
-      ),
+      one('SELECT message,key FROM order_mail WHERE server=? AND expert=? AND acked=0').all(...scope),
+    list: () => tx(listOrders),
+    snapshot: () => tx((now) => ({ generatedAt: now, orders: listOrders(), resources: resourceSnapshot(db, now) })),
     events: (key) => {
       permission(fetch(key))
       return one('SELECT seq,revision,action,at FROM order_events WHERE key=? ORDER BY seq').all(key)

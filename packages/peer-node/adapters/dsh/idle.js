@@ -143,7 +143,8 @@ export function installIdle(ctx, { owner, connectNode, graceMs = 800, legacyTool
         if (pending === batch) pending = undefined
         return 'acknowledged'
       } catch {
-        signal.throwIfAborted()
+        exec.signal.throwIfAborted()
+        lifetime.signal.throwIfAborted()
         return 'pending'
       }
     },

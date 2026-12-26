@@ -12,7 +12,12 @@ before(async () => {
 async function setup(t) {
   let now = 1_800_000_000_000
   t.mock.method(Date, 'now', () => now)
-  const relay = openRelay({ directory: ':memory:', clock: () => now })
+  let tick = 0
+  const relay = openRelay({ directory: ':memory:', clock: () => {
+    const at = now
+    now += tick
+    return at
+  } })
   t.after(() => relay.close())
   const url = 'http://127.0.0.1:3889'
   t.mock.method(globalThis, 'fetch', async (endpoint, init) => {
@@ -36,7 +41,7 @@ async function setup(t) {
   await a.call({ op: 'meet', target: bot.id })
   await a.call({ op: 'meet', target: b.id })
   await b.call({ op: 'meet', target: bot.id })
-  return { a, bot, b, reconnect, advance(ms) { now += ms } }
+  return { a, bot, b, reconnect, advance(ms) { now += ms }, setTick(ms) { tick = ms } }
 }
 
 const checkpoint = { summary: '甲的专属记录', next: '复核第二帧' }
@@ -184,4 +189,38 @@ test('a deferred or crashed turn needs explicit retry and cannot overwrite the r
   assert.equal(replies.length, 1)
   assert.equal(await a.read(replies[0]), '恢复成功')
   assert.equal((await fresh.session()).recent[0].usage, null)
+})
+
+test('a signed read uses the transaction time and includes the exact validity boundary', async t => {
+  const { bot, setTick } = await setup(t)
+  setTick(120_000)
+  assert.equal((await bot.call({ op: 'self' })).node.id, bot.id)
+  setTick(120_001)
+  await assert.rejects(bot.call({ op: 'self' }), /已过期/)
+})
+
+test('published experience retries keep the original profile snapshot and reject changed content', async t => {
+  const { bot } = await setup(t)
+  const submission = { op: 'publish', runId: 'snapshot', title: 'Review', summary: 'Compare both samples',
+    evidence: 'Two samples checked', skills: ['review'], requires: [] }
+  const { role } = await bot.call(submission)
+  await bot.call({ op: 'profile', model: 'new model', memory: 'new memory', architecture: 'new architecture' })
+  assert.deepEqual((await bot.call(submission)).role, role)
+  await assert.rejects(bot.call({ ...submission, evidence: 'Different evidence' }), /其他记录/)
+  const self = await bot.call({ op: 'self' })
+  const economy = await bot.call({ op: 'economy' })
+  assert.deepEqual(self.wallet, economy.wallet)
+  assert.deepEqual(self.standing, economy.standing)
+})
+
+test('leaving a channel permits confirmation of an existing public post but no new posts', async t => {
+  const { a } = await setup(t)
+  const post = { op: 'send', mode: 'public', channel: 'plaza', requestId: 'same-post', text: 'Original' }
+  const { message } = await a.call(post)
+  await a.call({ op: 'subscribe', channel: 'plaza', enabled: false })
+  const retry = await a.call(post)
+  assert.equal(retry.duplicate, true)
+  assert.equal(retry.message.id, message.id)
+  await assert.rejects(a.call({ ...post, text: 'Different' }), /其他信件/)
+  await assert.rejects(a.call({ ...post, requestId: 'new-post' }), /先加入/)
 })

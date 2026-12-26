@@ -5,7 +5,7 @@ import { birth, directory, expire, join, leaseMs, presence, updateProfile } from
 import { acknowledge, feed, messageById, pendingCount, send, thread } from './messages.mjs'
 import { adopt, publish, review, roles } from './roles.mjs'
 import { activeCards, known, knownPeers, meet, remember } from './cards.mjs'
-import { installEconomy, status, task, reward } from './economy.mjs'
+import { installEconomy, status, task, reward, walletView } from './economy.mjs'
 import { installIdle, idle, idleAck } from './idle.mjs'
 import { installSessions, expireSessions, sessionState, wake, sleep, defer } from './sessions.mjs'
 
@@ -121,14 +121,14 @@ function dispatch(db, id, body, at, invite) {
     case 'idleAck': return idleAck(db, id, body, at)
     case 'self': {
       const node = directory(db, at).find(n => n.id === id)
-      const { wallet, standing } = status(db, id)
+      const wallet = walletView(db, id)
       const rows = db.prepare(`SELECT o.at, o.sealed, l.expires FROM observations o
         LEFT JOIN leases l ON o.node=l.node AND o.session=l.session
         WHERE o.node=? ORDER BY l.expires IS NOT NULL DESC, o.at DESC LIMIT 12`).all(id)
       const observations = rows.map(row => ({
         active: row.expires != null && row.expires > at, observedAt: row.at, sealed: JSON.parse(row.sealed),
       }))
-      return { node, wallet, standing, observations, now: at }
+      return { node, wallet, standing: node.standing, observations, now: at }
     }
     case 'join': return join(db, id, body, at, invite)
     case 'birth': return birth(db, id, at, body)
@@ -149,7 +149,11 @@ function dispatch(db, id, body, at, invite) {
     case 'directory': {
       const lookup = db.prepare('SELECT identity FROM nodes WHERE id=?')
       const ids = tags(body.ids, '节点', 64)
-      return { nodes: ids.map(key => JSON.parse(lookup.get(peer(db, key, id)).identity)) }
+      return { nodes: ids.map(key => {
+        const row = key !== id && lookup.get(key)
+        check(row, '请选择其他已登记的节点')
+        return JSON.parse(row.identity)
+      }) }
     }
     case 'peers': return { nodes: knownPeers(db, id, directory(db, at)) }
     case 'card': {
@@ -236,8 +240,9 @@ export function openRelay({ directory, invite = '', clock = Date.now }) {
     }
     const result = atomic(db, () => {
       const now = clock()
+      check(Math.abs(now - request.at) <= 120_000, '签名无效或已过期，请检查设备时间与目标服务', 401)
       maintain(now)
-      const accepted = db.prepare('INSERT OR IGNORE INTO used VALUES (?,?)').run(request.nonce, request.at + 120_000)
+      const accepted = db.prepare('INSERT OR IGNORE INTO used VALUES (?,?)').run(request.nonce, Math.max(now, request.at) + 125_000)
       check(accepted.changes, '请求已处理，请用同一发送编号重新签名', 409)
       return dispatch(db, request.from, request.body, now, invite)
     })

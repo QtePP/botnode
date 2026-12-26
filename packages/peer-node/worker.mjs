@@ -2,7 +2,7 @@
 import { peerEnv } from './lib/env.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import { runCodexTurn } from './adapters/codex/turn.mjs'
+import { modelName, runCodexTurn, usageFields } from './adapters/codex/turn.mjs'
 import { isMainModule } from './lib/fs-security.mjs'
 import { loadIdentity } from './lib/key-file.mjs'
 import { readPool, budgetGate } from './lib/pool.mjs'
@@ -17,12 +17,6 @@ const help = `用法  node worker.mjs --key 节点文件 [--key 另一节点文�
 --allow 可重复指定。要接收任意来源的私信并调用模型，需显式传 --allow-all。
 --once 每个身份至多处理一封后退出。--retry 允许本次启动重新领取已暂缓的信件一次。
 Ctrl+C 结束进程。多个节点串行使用同一份 Codex 额度。`
-
-function usageFields(usage) {
-  const fields = ['input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens']
-  const entries = fields.filter(key => Number.isSafeInteger(usage?.[key]) && usage[key] >= 0)
-  return entries.length ? Object.fromEntries(entries.map(key => [key, usage[key]])) : undefined
-}
 
 async function runOne(client, {
   allowedSenders, retry = false, model, signal,
@@ -90,7 +84,7 @@ async function runOne(client, {
     })
     signal?.throwIfAborted()
     usage = usageFields(answer.usage)
-    if (typeof answer.model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,99}$/.test(answer.model)) {
+    if (typeof answer.model === 'string' && modelName.test(answer.model)) {
       observedModel = answer.model
     }
     const saved = await client.sleep({
@@ -118,7 +112,9 @@ async function runOne(client, {
         const quota = await readQuota({ force: true })
         const observation = { ...snapshot, quota, observedAt: Date.now() }
         if (observedModel) Object.assign(observation, { model: observedModel, modelSource: 'Codex CLI event' })
-        await presence('online', { observation, model: observedModel })
+        // Public profiles allow 100 characters; keep a longer confirmed slug only in the sealed observation.
+        const publicModel = observedModel?.length <= 100 ? observedModel : undefined
+        await presence('online', { observation, model: publicModel })
       } catch { /* A refresh failure must not replay a completed turn. */ }
     }
     if (connected) await presence('offline').catch(() => {})
@@ -191,7 +187,7 @@ async function main() {
     throw new Error('启动自动处理前请明确允许哪些发件人')
   }
   if (!values.key?.length || values.allow?.some(id => !/^n_[A-Za-z0-9_-]{43}$/.test(id)) ||
-      (values.model !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(values.model))) {
+      (values.model !== undefined && !modelName.test(values.model))) {
     throw new Error('参数无效')
   }
   const controller = new AbortController()

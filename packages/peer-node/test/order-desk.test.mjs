@@ -30,9 +30,9 @@ async function setup(t) {
     if(client!==expert)await client.call({op:'meet',target:expert.id})
   }
   await customer.call({op:'meet',target:outsider.id})
-  const reopen=(client=expert)=>{
+  const reopen=(client=expert,clock=()=>now)=>{
     desk?.close()
-    desk=openOrderDesk({directory,identity:people[0],client,allow:[customer.id],clock:()=>now,leaseMs:1000,
+    desk=openOrderDesk({directory,identity:people[0],client,allow:[customer.id],clock,leaseMs:1000,
       limits:{'screen:main':1,'container:local':1,inference:2}})
     return desk
   }
@@ -132,6 +132,73 @@ test('a durable sealed order survives the interval between local commit and inbo
   reopen()
   const bytes=readFileSync(join(directory,'orders.sqlite'))
   assert.equal(bytes.includes('PRIVATE_'),false)
+})
+
+test('one permanent ACK error does not block collecting a new order; transport errors still escape',async t=>{
+  const {reopen,expert,mail}=await setup(t)
+  const lost=await mail({orderId:'lost',text:'old'})
+  const pending=reopen({...expert,call:async body=>{
+    const result=await expert.call(body)
+    if(body.op==='ack')throw Error('lost response')
+    return result
+  }})
+  await assert.rejects(pending.intake(lost),/lost response/)
+  await mail({orderId:'new',text:'new'})
+  let failure=Error('offline')
+  const desk=reopen({...expert,call:body=>{
+    if(body.op==='ack' && body.id===lost)throw failure
+    return expert.call(body)
+  }})
+  await assert.rejects(desk.collect(),/offline/)
+  failure=Object.assign(Error('missing'),{status:404})
+  const result=await desk.collect()
+  assert.deepEqual(result.issues,[{messageId:lost,status:404}])
+  assert.deepEqual(result.accepted.map(o=>o.orderId),['new'])
+  assert.equal(result.recovered,0)
+})
+
+test('an unreadable private letter does not hide a later order or become acknowledged',async t=>{
+  const {reopen,expert,outsider,mail}=await setup(t)
+  const unreadable=await mail({orderId:'bad',text:'unreadable'})
+  await mail({orderId:'good',text:'visible'})
+  const desk=reopen({...expert,read:message=>message.id===unreadable
+    ? outsider.read(message)
+    : expert.read(message)})
+  const result=await desk.collect()
+  assert.deepEqual(result.issues,[{messageId:unreadable,status:400}])
+  assert.deepEqual(result.accepted.map(o=>o.orderId),['good'])
+  assert.deepEqual((await expert.call({op:'inbox'})).messages.map(m=>m.id),[unreadable])
+})
+
+test('snapshot takes one clock sample and projects recovered leases and resources together',async t=>{
+  const {order,reopen,expert}=await setup(t)
+  const {order:job}=await order({orderId:'time',text:'work'})
+  let tick=10000
+  const desk=reopen(expert,()=>tick++)
+  const claim=desk.claim({key:job.key,worker:'w',needs:['container:local']})
+  tick=claim.until-1
+  const before=desk.snapshot(),after=desk.snapshot()
+  assert.equal(before.generatedAt,claim.until-1)
+  assert.equal(before.orders[0].state,'running')
+  assert.equal(before.resources['container:local'].used,1)
+  assert.equal(after.generatedAt,claim.until)
+  assert.equal(after.orders[0].state,'queued')
+  assert.equal(after.orders[0].updatedAt,after.generatedAt)
+  assert.equal(after.resources['container:local'].used,0)
+})
+
+test('a batch with no free slots reports the refusal and does not invoke the runtime',async t=>{
+  const {desk,order}=await setup(t)
+  const held=(await order({orderId:'held',text:'held'})).order
+  const queued=(await order({orderId:'queued',text:'queued'})).order
+  desk.claim({key:held.key,worker:'holder',needs:['container:local']})
+  let runs=0
+  const results=await desk.executeBatch({keys:[queued.key],workers:['one'],
+    runtime:{needs:['container:local'],readQuota:async()=>null,run:async()=>{runs++;return {reply:'unexpected'}}}})
+  assert.equal(runs,0)
+  assert.equal(results[0].status,'limited')
+  assert.match(results[0].reason,/container:local/)
+  assert.equal(desk.denial(),results[0].reason)
 })
 
 test('do not issue a second cut when a tool committed then lost its receipt',async t=>{

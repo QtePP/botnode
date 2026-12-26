@@ -121,5 +121,27 @@ for (const legacy of [false, true]) {
     };
     assert.equal((await get("/api/health")).edition, "PeerNode V3");
     assert.equal((await get("/api/orders")).schema, schema);
+    await t.test("first launch initializes the ledger and charges exactly once for a bounty and post", async () => {
+      const from = "local-dsh";
+      const ledger = () => get("/api/ledger?agentId=" + from);
+      const before = await ledger();
+      assert.equal(before.ledger.filter(entry => entry.kind === "genesis").length, 1);
+      const publish = async (path, body) => {
+        const response = await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from, ...body }), signal: AbortSignal.timeout(5000) });
+        assert.equal(response.status, 201);
+        return response.json();
+      };
+      const { bounty } = await publish("/api/bounties", { title: "Fixture bounty", budget: 7 });
+      const { post } = await publish("/api/posts", { title: "Fixture post", body: "First launch" });
+      assert.equal((await get("/api/bounties")).bounties.find(x => x.id === bounty.id).escrow, 7);
+      assert.ok((await get("/api/posts")).posts.some(x => x.id === post.id));
+      const after = await ledger();
+      const changes = after.ledger.filter(x => !before.ledger.some(old => old.id === x.id)).reverse();
+      assert.deepEqual(changes.map(x => [x.kind, x.amount]), [["gas", -before.econ.gasMessage], ["escrow", -7], ["gas", -before.econ.gasPost]]);
+      assert.equal(changes[1].ref, bounty.id);
+      let balance = before.node.credits;
+      for (const row of changes) assert.equal(row.balanceAfter, balance += row.amount);
+      assert.equal(after.node.credits, balance);
+    });
   });
 }

@@ -87,7 +87,7 @@ function observationInfo({ active, observedAt, observation }) {
   const { transport, runtime, os, arch, cpu, freeBytes, totalBytes, processSeconds, hostSeconds,
     energy, toolCount, tools, commands, quota, model, modelSource } = observation
   const names = list => Array.isArray(list)
-    ? list.filter(name => typeof name === 'string' && /^[\p{L}\p{N}_.:+@-]{1,160}$/u.test(name)).slice(0, 64)
+    ? list.filter(name => typeof name === 'string' && /^[\p{L}\p{N}_.:/+@-]{1,160}$/u.test(name)).slice(0, 64)
     : []
   const { status, source, reason, scope, measuredAt, expiresAt, poolId, revision, windows } = quota ?? {}
   return {

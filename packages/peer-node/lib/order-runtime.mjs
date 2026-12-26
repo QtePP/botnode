@@ -50,7 +50,7 @@ function receipt(answer, name, model) {
   // Codex's adapter sets model only from a CLI event. DSH selections and
   // Freehand's result.model can be the local configuration. Only the trusted
   // driver can supply providerModel from the response to this very call.
-  requireValue(answer.model == null || answer.model === model, 'model_mismatch')
+  if (name !== 'codex') requireValue(answer.model == null || answer.model === model, 'model_mismatch')
   const observed = name === 'codex' ? answer.model : answer.providerModel
   requireValue(observed == null || observed === model, 'model_mismatch')
   const result = { reply: answer.reply, summary: answer.summary, next: answer.next, model: observed ?? null }
@@ -204,7 +204,9 @@ export function createOrderRuntime({
       // Failed or cancelled turns may have spent quota too. A failed refresh
       // must never cause a completed turn to be invoked again.
       if (invoked) await readQuota({ force: true })
-      requireValue(!cleanupFailed, 'cleanup_failed')
+      if (cleanupFailed) {
+        process.emitWarning('Freehand workspace cleanup failed after the turn', { code: 'PEERNODE_ORDER_CLEANUP' })
+      }
     }
     await checkCurrent()
     return receipt(answer, name, model)

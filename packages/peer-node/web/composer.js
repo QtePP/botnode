@@ -171,7 +171,7 @@ export function composer(app) {
   }
 
   async function reply(id, targetId, ask = false) {
-    const item = app.message(id) || await app.getMessage(id)
+    const item = await app.getMessage(id)
     const room = app.state.channels.find(c => c.id === item.channel)
     const target = targetId || item.from
     if (target !== app.state.me && !room.group) app.seen.set(target, { messageId: id })
@@ -207,11 +207,13 @@ export function composer(app) {
     const key = JSON.stringify(payload)
     if (lastAttempt?.key !== key) lastAttempt = { key, requestId: crypto.randomUUID() }
     const current = draft
+    const snapshot = () => JSON.stringify([text.value, subject.value, domain.value, draft.mode, draft.to, draft.cardId])
+    const submitted = snapshot()
     if (!current.fixed) {
-      for (const peer of payload.to) if (!app.known(peer)) await app.panels.learn(peer)
+      for (const peer of payload.to) await app.panels.learn(peer)
     }
     const result = await app.client.send({ ...payload, requestId: lastAttempt.requestId })
-    if (current === draft && payload.text === text.value.trim()) clear()
+    if (current === draft && submitted === snapshot()) clear()
     app.selected = result.message.id
     app.tab = 'trace'
     notify(payload.mode === 'public' ? '已发表' : '已投递')
